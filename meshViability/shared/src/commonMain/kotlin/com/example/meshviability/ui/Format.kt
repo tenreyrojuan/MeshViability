@@ -28,6 +28,18 @@ fun formatElapsed(fromMs: Long, toMs: Long): String {
     return "+${(seconds / 60).toString().padStart(2, '0')}:${(seconds % 60).toString().padStart(2, '0')}"
 }
 
+// hora de reloj "HH:mm" de un instante (epoch en ms); utcOffsetMs = diferencia de la zona con UTC
+fun formatClockTime(epochMs: Long, utcOffsetMs: Long): String {
+    val minuteOfDay = (epochMs + utcOffsetMs).floorDiv(MINUTE_MS).mod(MINUTES_PER_DAY)
+    return "${(minuteOfDay / 60).toString().padStart(2, '0')}:${(minuteOfDay % 60).toString().padStart(2, '0')}"
+}
+
+/** Diferencia con UTC de la zona horaria del dispositivo en ese instante (cambia con el horario de verano). */
+expect fun localUtcOffsetMs(epochMs: Long): Long
+
+private const val MINUTE_MS = 60_000L
+private const val MINUTES_PER_DAY = 24 * 60L
+
 // "!1a2b3c4d" es como Meshtastic muestra un número de nodo
 fun nodeId(num: Int): String = "!" + num.toUInt().toString(16).padStart(8, '0')
 

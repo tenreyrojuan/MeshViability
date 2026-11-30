@@ -15,10 +15,12 @@ import com.example.meshviability.domain.link.LinkLevel
 import com.example.meshviability.domain.link.LinkParameters
 import com.example.meshviability.domain.link.LinkThresholds
 import com.example.meshviability.domain.link.MeasurementValidity
+import com.example.meshviability.domain.link.effectivePeer
 import com.example.meshviability.domain.link.evaluate
-import com.example.meshviability.domain.link.validity
+import com.example.meshviability.domain.link.measurementValidity
+import com.example.meshviability.ui.formatClockTime
 import com.example.meshviability.ui.formatDecimal
-import com.example.meshviability.ui.formatElapsed
+import com.example.meshviability.ui.localUtcOffsetMs
 import com.example.meshviability.ui.measurement.label
 import com.example.meshviability.ui.nodeLabel
 import kotlinx.coroutines.CancellationException
@@ -40,7 +42,7 @@ data class MessageItem(
     val fromLabel: String,
     val toLabel: String,
     val content: String,
-    val elapsed: String,
+    val time: String,               // hora de reloj, "HH:mm"
     val status: MessageStatus?,     // solo en los enviados
     val statusLabel: String?,
     val signal: String?,            // "RSSI −95 dBm · SNR 4,3 dB · directo"
@@ -96,10 +98,13 @@ internal data class MessagingSnapshot(
     val invalidPackets: Int = 0,
     val draft: String = "",
     val selectedDestination: Int? = null,
+    // nodo B del enlace que se mide; los mensajes de otros nodos no cuentan
+    val peerNodeNum: Int? = null,
     val devices: List<RadioDevice> = emptyList(),
     val busy: Boolean = false,
     val error: String? = null,
-    val sessionStartMs: Long = 0L,
+    // diferencia con UTC en cada instante; UTC por defecto para que tests y previews no dependan de la zona
+    val utcOffsetMsAt: (Long) -> Long = { 0L },
 )
 
 internal fun MessagingSnapshot.toUiState(): MessagingUiState {
@@ -158,7 +163,7 @@ private fun hopsLabel(hops: Int?): String = when (hops) {
 
 private fun Message.toItemWith(snapshot: MessagingSnapshot, me: Int?): MessageItem {
     val q = signalQuality
-    val validity = q?.validity(snapshot.acceptUnknownHops)
+    val validity = measurementValidity(snapshot.peerNodeNum, snapshot.acceptUnknownHops)
     val level = q?.takeIf { validity == MeasurementValidity.VALID }?.evaluate(snapshot.parameters, snapshot.thresholds)?.level
     val mine = me != null && fromNodeId == me
     return MessageItem(
@@ -167,7 +172,7 @@ private fun Message.toItemWith(snapshot: MessagingSnapshot, me: Int?): MessageIt
         fromLabel = nodeLabel(fromNodeId, snapshot.nodes, me),
         toLabel = nodeLabel(toNodeId, snapshot.nodes, me),
         content = content,
-        elapsed = formatElapsed(snapshot.sessionStartMs, timeStampMs),
+        time = formatClockTime(timeStampMs, snapshot.utcOffsetMsAt(timeStampMs)),
         status = status.takeIf { mine },
         statusLabel = if (!mine) null else when (status) {
             MessageStatus.PENDING -> "Pendiente"
@@ -185,6 +190,7 @@ private fun Message.toItemWith(snapshot: MessagingSnapshot, me: Int?): MessageIt
             MeasurementValidity.RELAYED -> "No válido para medición: retransmitido, RSSI y SNR son del último salto"
             MeasurementValidity.UNKNOWN_HOPS -> "No válido para medición: el firmware no informa los saltos"
             MeasurementValidity.VIA_MQTT -> "No válido para medición: llegó por MQTT"
+            MeasurementValidity.OTHER_NODE -> "No cuenta para la medición: no es el nodo B del enlace"
         },
     )
 }
@@ -193,7 +199,7 @@ class MessagingViewModel(
     private val repository: MeshRepository,
     private val settings: LinkSettingsRepository,
     private val scanner: NodeScanner,
-    private val sessionStartMs: Long,
+    private val utcOffsetMsAt: (Long) -> Long = ::localUtcOffsetMs,
 ) : ViewModel(), MessagingActions {
 
     private data class Local(
@@ -215,6 +221,7 @@ class MessagingViewModel(
         val parameters: LinkParameters,
         val thresholds: LinkThresholds,
         val acceptUnknownHops: Boolean,
+        val selectedPeer: Int?,
     )
 
     private val local = MutableStateFlow(Local())
@@ -227,7 +234,13 @@ class MessagingViewModel(
         ::Link,
     )
 
-    private val criteria = combine(settings.parameters, settings.thresholds, settings.acceptUnknownHops, ::Criteria)
+    private val criteria = combine(
+        settings.parameters,
+        settings.thresholds,
+        settings.acceptUnknownHops,
+        settings.peerNode,
+        ::Criteria,
+    )
 
     val uiState: StateFlow<MessagingUiState> =
         combine(link, repository.messages, criteria, local) { link, messages, criteria, local ->
@@ -242,16 +255,21 @@ class MessagingViewModel(
                 invalidPackets = link.invalidPackets,
                 draft = local.draft,
                 selectedDestination = local.selectedDestination,
+                peerNodeNum = effectivePeer(criteria.selectedPeer, link.nodes.map { it.num }),
                 devices = local.devices,
                 busy = local.busy,
                 error = local.error,
-                sessionStartMs = sessionStartMs,
+                utcOffsetMsAt = utcOffsetMsAt,
             ).toUiState()
         }.stateIn(viewModelScope, SharingStarted.Eagerly, MessagingUiState())
 
     override fun onDraftChange(text: String) = local.update { it.copy(draft = text) }
 
-    override fun onDestinationSelected(num: Int) = local.update { it.copy(selectedDestination = num) }
+    override fun onDestinationSelected(num: Int) {
+        local.update { it.copy(selectedDestination = num) }
+        // broadcast no es un nodo B: se deja el anterior
+        if (num != MeshProtocolClient.BROADCAST) settings.setPeerNode(num)
+    }
 
     override fun dismissError() = local.update { it.copy(error = null) }
 
@@ -273,21 +291,25 @@ class MessagingViewModel(
         repository.disconnect()
     }
 
+    // lo disparan el botón y la tecla Enter: las condiciones para enviar se revisan acá, no en cada control
     override fun send() {
-        val state = uiState.value
-        val text = state.draft.trim()
+        // local cambia en el acto; uiState es derivado y puede no tener todavía la última tecla
+        val current = local.value
+        if (current.busy) return               // evita el doble envío con Enter repetido
+        val text = current.draft.trim()
         if (text.isEmpty()) return
         if (repository.state.value !is MeshState.Ready) {
             local.update { it.copy(error = "Nodo desconectado: conectate antes de enviar") }
             return
         }
-        val to = state.destination ?: run {
+        val to = uiState.value.destination ?: run {
             local.update { it.copy(error = "Elegí un nodo destino") }
             return
         }
         runBusy("No se pudo enviar") {
             repository.sendText(text, to)
-            local.update { it.copy(draft = "") }
+            // si mientras se enviaba se siguió escribiendo, no borrar lo nuevo
+            local.update { if (it.draft.trim() == text) it.copy(draft = "") else it }
         }
     }
 

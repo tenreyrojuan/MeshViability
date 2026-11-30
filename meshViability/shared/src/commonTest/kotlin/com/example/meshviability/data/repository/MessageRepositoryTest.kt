@@ -1,9 +1,13 @@
 package com.example.meshviability.data.repository
 
+import com.example.meshviability.data.log.MeshLog
 import com.example.meshviability.data.protocol.MeshProtocolClient
 import com.example.meshviability.data.transport.FakeTransport
 import com.example.meshviability.domain.entities.MessageStatus
 import com.example.meshviability.domain.link.ModemPreset
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okio.ByteString.Companion.encodeUtf8
@@ -14,6 +18,7 @@ import org.meshtastic.proto.PortNum
 import org.meshtastic.proto.Routing
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -21,9 +26,9 @@ class MeshRepositoryTest {
 
     // simula un paquete que llega desde la malla
     // eliminar en el futuro (cuando tengamos las placas)
-    private fun paquete(portnum: PortNum, texto: String) = FromRadio(
+    private fun paquete(portnum: PortNum, texto: String, from: Int = 0x5678) = FromRadio(
         packet = MeshPacket(
-            from = 0x5678,
+            from = from,
             to = -1,
             id = 77,
             rx_rssi = -95,
@@ -98,6 +103,36 @@ class MeshRepositoryTest {
         assertTrue(repo.messages.value.isEmpty())
     }
 
+    // el nodo puede re-enviar paquetes ya recibidos (por ejemplo tras reconectar): no se duplican
+    @Test
+    fun mensajeRepetidoSeIgnora() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B"))
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B"))
+        runCurrent()
+
+        assertEquals(1, repo.messages.value.size)
+    }
+
+    // mismo id pero de otro nodo no es el mismo mensaje
+    @Test
+    fun mismoIdDeOtroNodoNoEsRepetido() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B"))
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde C", from = 0x9999))
+        runCurrent()
+
+        assertEquals(2, repo.messages.value.size)
+    }
+
     @Test
     fun ackMarcaElMensajeComoEntregado() = runTest {
         val fake = FakeTransport()
@@ -115,7 +150,7 @@ class MeshRepositoryTest {
     }
 
     @Test
-    fun errorDeEntregaMarcaElMensajeComoFallido() = runTest {
+    fun nakPorReintentosAgotadosMarcaFallido() = runTest {
         val fake = FakeTransport()
         val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
         repo.connect("fake")
@@ -127,6 +162,96 @@ class MeshRepositoryTest {
         fake.push(confirmacion(requestId = id, error = Routing.Error.MAX_RETRANSMIT))
         runCurrent()
 
+        assertEquals(MessageStatus.FAILED, repo.messages.value.single().status)
+    }
+
+    @Test
+    fun errorQueImpideLaEntregaMarcaElMensajeComoFallido() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola malla")
+        val id = repo.messages.value.single().id
+
+        fake.push(confirmacion(requestId = id, error = Routing.Error.NO_CHANNEL))
+        runCurrent()
+
+        assertEquals(MessageStatus.FAILED, repo.messages.value.single().status)
+    }
+
+    // la carrera del problema: el timeout de nuestro nodo gana al ACK del destinatario, que llega tarde
+    @Test
+    fun ackTardioDelDestinatarioGanaAlTimeout() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola B", to = 0x5678)
+        val id = repo.messages.value.single().id
+
+        fake.push(confirmacion(requestId = id, error = Routing.Error.MAX_RETRANSMIT, from = 0x1234))
+        runCurrent()
+        assertEquals(MessageStatus.FAILED, repo.messages.value.single().status)
+
+        fake.push(confirmacion(requestId = id, from = 0x5678))
+        runCurrent()
+        assertEquals(MessageStatus.DELIVERED, repo.messages.value.single().status)
+    }
+
+    @Test
+    fun unErrorNoPisaUnaEntregaConfirmada() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola B", to = 0x5678)
+        val id = repo.messages.value.single().id
+
+        fake.push(confirmacion(requestId = id, from = 0x5678))
+        fake.push(confirmacion(requestId = id, error = Routing.Error.MAX_RETRANSMIT, from = 0x1234))
+        runCurrent()
+
+        assertEquals(MessageStatus.DELIVERED, repo.messages.value.single().status)
+    }
+
+    // la otra carrera: la confirmación llega mientras send() todavía está escribiendo al nodo
+    @Test
+    fun confirmacionQueLlegaDuranteElEnvioNoSePierde() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        val escribiendo = CompletableDeferred<Unit>()
+        fake.holdPacketSends = escribiendo
+        launch { repo.sendText("hola B", to = 0x5678) }
+        runCurrent()                                   // send() quedó suspendido
+
+        fake.push(confirmacion(requestId = fake.sent.last().packet!!.id, from = 0x5678))
+        runCurrent()                                   // el ACK se procesa antes de que send() vuelva
+        escribiendo.complete(Unit)
+        runCurrent()
+
+        assertEquals(MessageStatus.DELIVERED, repo.messages.value.single().status)
+    }
+
+    @Test
+    fun siNoSePuedeEscribirAlNodoElMensajeFalla() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        val escribiendo = CompletableDeferred<Unit>()
+        fake.holdPacketSends = escribiendo
+        escribiendo.completeExceptionally(IllegalStateException("Puerto USB desconectado"))
+
+        val error = assertFailsWith<IllegalStateException> { repo.sendText("hola B", to = 0x5678) }
+        assertEquals("Puerto USB desconectado", error.message)
         assertEquals(MessageStatus.FAILED, repo.messages.value.single().status)
     }
 
@@ -144,6 +269,120 @@ class MeshRepositoryTest {
         runCurrent()
 
         assertEquals(MessageStatus.PENDING, repo.messages.value.single().status)
+    }
+
+    @Test
+    fun pendientesFallanAlPerderLaConexion() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola malla")
+
+        fake.drop()
+        runCurrent()
+
+        assertEquals(MessageStatus.FAILED, repo.messages.value.single().status)
+    }
+
+    @Test
+    fun reconectarAlMismoNodoConservaElHistorial() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola malla")
+
+        fake.drop()
+        runCurrent()
+
+        repo.connect("fake")
+        runCurrent()
+
+        assertEquals(1, repo.messages.value.size)
+        assertEquals("hola malla", repo.messages.value.single().content)
+    }
+
+    @Test
+    fun sinRespuestaElTimeoutDeLaAppMarcaFallido() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(
+            MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L },
+            ackTimeoutMs = 10_000L,
+        )
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola malla")
+
+        advanceTimeBy(9_999)
+        runCurrent()
+        assertEquals(MessageStatus.PENDING, repo.messages.value.single().status)
+
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(MessageStatus.FAILED, repo.messages.value.single().status)
+    }
+
+    @Test
+    fun ackTardioDespuesDelTimeoutDeLaAppMarcaEntregado() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(
+            MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L },
+            ackTimeoutMs = 10_000L,
+        )
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola B", to = 0x5678)
+        val id = repo.messages.value.single().id
+
+        advanceTimeBy(10_001)
+        runCurrent()
+        assertEquals(MessageStatus.FAILED, repo.messages.value.single().status)
+
+        fake.push(confirmacion(requestId = id, from = 0x5678))
+        runCurrent()
+        assertEquals(MessageStatus.DELIVERED, repo.messages.value.single().status)
+    }
+
+    @Test
+    fun elAckAntesDelTimeoutNoSeVuelveFallido() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola B", to = 0x5678)
+        val id = repo.messages.value.single().id
+
+        fake.push(confirmacion(requestId = id, from = 0x5678))
+        runCurrent()
+
+        advanceTimeBy(MeshRepository.ACK_TIMEOUT_MS + 1)
+        runCurrent()
+
+        assertEquals(MessageStatus.DELIVERED, repo.messages.value.single().status)
+    }
+
+    @Test
+    fun unaEntregaConfirmadaNoCambiaAlDesconectar() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola B", to = 0x5678)
+        val id = repo.messages.value.single().id
+        fake.push(confirmacion(requestId = id, from = 0x5678))
+        runCurrent()
+
+        fake.drop("Bluetooth apagado")
+        runCurrent()
+
+        assertEquals(MessageStatus.DELIVERED, repo.messages.value.single().status)
     }
 
     @Test
@@ -229,5 +468,28 @@ class MeshRepositoryTest {
         runCurrent()
 
         assertEquals(listOf(0x5678), repo.remoteNodes.value.map { it.num })
+    }
+
+    @Test
+    fun losCambiosDeEstadoQuedanEnElLog() = runTest {
+        val lineas = mutableListOf<String>()
+        val sinkOriginal = MeshLog.sink
+        MeshLog.sink = { lineas += it }
+        try {
+            val fake = FakeTransport()
+            val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+            repo.connect("fake")
+            runCurrent()
+
+            repo.sendText("hola B", to = 0x5678)
+            val id = repo.messages.value.single().id
+
+            fake.push(confirmacion(requestId = id, from = 0x5678))
+            runCurrent()
+
+            assertTrue(lineas.any { "PENDING → DELIVERED" in it && "ACK de !00005678" in it }, lineas.joinToString("\n"))
+        } finally {
+            MeshLog.sink = sinkOriginal
+        }
     }
 }

@@ -61,6 +61,9 @@ fun MeshPacket.toDeliveryUpdateOrNull(): DeliveryUpdate? {
     }
     val error = routing.error_reason ?: return null
 
-    val status = if (error == Routing.Error.NONE) MessageStatus.DELIVERED else MessageStatus.FAILED
-    return DeliveryUpdate(messageId = requestId, status = status, fromNodeId = from)
+    return DeliveryUpdate(messageId = requestId, status = error.toMessageStatus(), fromNodeId = from)
 }
+
+// todo error es fallido: un ACK tardío del destinatario lo puede corregir después a entregado
+private fun Routing.Error.toMessageStatus(): MessageStatus =
+    if (this == Routing.Error.NONE) MessageStatus.DELIVERED else MessageStatus.FAILED

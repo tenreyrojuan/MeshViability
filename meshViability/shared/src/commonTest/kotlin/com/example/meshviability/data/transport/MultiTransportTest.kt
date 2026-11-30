@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -88,5 +89,70 @@ class MultiTransportTest {
         assertTrue(enviados.none { it.status == MessageStatus.PENDING })
         assertEquals(enviados.count { it.status == MessageStatus.DELIVERED }, respuestas.size)
         assertTrue(respuestas.all { it.signalQuality != null && it.content.startsWith("eco: ") })
+    }
+
+    @Test
+    fun lasRespuestasDelSimuladoNoLleganDespuesDeCambiarDeNodo() = runTest {
+        val sim = SimulatedNodeTransport(backgroundScope, Random(1))
+        val real = FakeTransport()
+        val multi = MultiTransport(
+            listOf(
+                RadioLink(sim, sim),
+                RadioLink(real, Discovery { listOf(RadioDevice("fake", "Nodo real")) }),
+            ),
+            backgroundScope,
+        )
+        val repo = MeshRepository(MeshProtocolClient(multi, backgroundScope), backgroundScope, now = { 0L })
+        multi.scan()
+        repo.connect(SimulatedNodeTransport.ADDRESS)
+        runCurrent()
+        repo.sendText("hola", to = SimulatedNodeTransport.NODE_B)
+        runCurrent()
+
+        // cambia de nodo antes de que llegue el ACK del simulado (800 ms)
+        repo.connect("fake")
+        advanceTimeBy(5_000)
+        runCurrent()
+
+        assertTrue(repo.messages.value.none { it.fromNodeId == SimulatedNodeTransport.NODE_B })
+    }
+
+    @Test
+    fun cambiarDeNodoLimpiaElHistorial() = runTest {
+        val a = FakeTransport(fakeNodeValue = 0x1111)
+        val b = FakeTransport(fakeNodeValue = 0x2222)
+        val multi = MultiTransport(
+            listOf(
+                RadioLink(a, Discovery { listOf(RadioDevice("a", "A")) }),
+                RadioLink(b, Discovery { listOf(RadioDevice("b", "B")) }),
+            ),
+            backgroundScope,
+        )
+        val repo = MeshRepository(MeshProtocolClient(multi, backgroundScope), backgroundScope, now = { 0L })
+        multi.scan()
+        repo.connect("a")
+        runCurrent()
+        repo.sendText("hola", to = 0x5678)
+        assertEquals(1, repo.messages.value.size)
+
+        repo.connect("b")
+        runCurrent()
+
+        assertEquals(MeshState.Ready(0x2222), repo.state.value)
+        assertTrue(repo.messages.value.isEmpty())
+    }
+
+    @Test
+    fun siElMedioFallaAlConectarElEstadoEsError() = runTest {
+        val link = RadioLink(
+            FakeTransport(connectError = "Puerto ocupado"),
+            Discovery { listOf(RadioDevice("/dev/ttyUSB0", "Heltec")) },
+        )
+        val multi = MultiTransport(listOf(link), backgroundScope)
+        multi.scan()
+
+        assertFailsWith<Exception> { multi.connect("/dev/ttyUSB0") }
+
+        assertEquals(ConnectionState.ConnectionError("Puerto ocupado"), multi.connectionState.value)
     }
 }

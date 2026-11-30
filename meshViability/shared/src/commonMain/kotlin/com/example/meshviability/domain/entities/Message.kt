@@ -2,8 +2,12 @@ package com.example.meshviability.domain.entities
 
 enum class MessageStatus {
     PENDING,
+    // el destinatario confirmó (o, en broadcast, alguien lo retransmitió)
     DELIVERED,
-    FAILED
+    // no llegó la confirmación a tiempo (reintentos del nodo agotados o timeout de la app),
+    // o el paquete no salió / fue rechazado (sin canal, muy grande, duty cycle, PKI…).
+    // Si después llega el ACK del destinatario, pasa a DELIVERED.
+    FAILED,
 }
 
 data class LinkQuality(

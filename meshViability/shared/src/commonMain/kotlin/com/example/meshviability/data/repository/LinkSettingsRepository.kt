@@ -27,6 +27,10 @@ class LinkSettingsRepository(nodeSettings: Flow<LoraSettings?>, scope: Coroutine
     private val _acceptUnknownHops = MutableStateFlow(false)
     val acceptUnknownHops: StateFlow<Boolean> = _acceptUnknownHops.asStateFlow()
 
+    // nodo B del enlace que se mide; se elige en Mensajería y lo usan todas las pantallas
+    private val _peerNode = MutableStateFlow<Int?>(null)
+    val peerNode: StateFlow<Int?> = _peerNode.asStateFlow()
+
     init {
         nodeSettings
             .filterNotNull()
@@ -42,5 +46,9 @@ class LinkSettingsRepository(nodeSettings: Flow<LoraSettings?>, scope: Coroutine
 
     fun setAcceptUnknownHops(accept: Boolean) {
         _acceptUnknownHops.value = accept
+    }
+
+    fun setPeerNode(num: Int?) {
+        _peerNode.value = num
     }
 }

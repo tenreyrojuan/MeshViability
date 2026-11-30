@@ -6,6 +6,7 @@ import com.example.meshviability.domain.entities.MessageStatus
 import com.example.meshviability.domain.link.LinkLevel
 import com.example.meshviability.ui.TestScanner
 import com.example.meshviability.ui.TestSession
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -36,7 +37,8 @@ class MessagingViewModelTest {
     private fun TestScope.viewModel(
         session: TestSession = TestSession(backgroundScope),
         scanner: TestScanner = TestScanner { ScanResult(listOf(nodoB), emptyList()) },
-    ) = MessagingViewModel(session.repository, session.settings, scanner, sessionStartMs = 0L)
+        utcOffsetMsAt: (Long) -> Long = { 0L },
+    ) = MessagingViewModel(session.repository, session.settings, scanner, utcOffsetMsAt)
 
     @Test
     fun conectarYEnviarUnicastAlNodoB() = runTest {
@@ -67,6 +69,44 @@ class MessagingViewModelTest {
         assertEquals("Pendiente", msg.statusLabel)
         assertEquals("", vm.uiState.value.draft)
         assertEquals(0x5678, session.fake.sent.last().packet!!.to)
+    }
+
+    @Test
+    fun loQueSeEscribeMientrasSeEnviaNoSeBorra() = runTest {
+        val session = TestSession(backgroundScope)
+        val vm = viewModel(session)
+        vm.connect(nodoB)
+        runCurrent()
+
+        // el envío queda colgado hasta que completemos el deferred
+        val escribiendo = CompletableDeferred<Unit>()
+        session.fake.holdPacketSends = escribiendo
+        vm.onDraftChange("hola B")
+        vm.send()
+        runCurrent()
+
+        // mientras el envío está en curso, el usuario sigue escribiendo
+        vm.onDraftChange("hola B, segundo mensaje")
+        escribiendo.complete(Unit)
+        runCurrent()
+
+        assertEquals("hola B, segundo mensaje", vm.uiState.value.draft)
+        assertEquals(1, vm.uiState.value.messages.size)
+    }
+
+    @Test
+    fun laBurbujaMuestraLaHoraDeRelojEnLaZonaDelDispositivo() = runTest {
+        // TestSession fija la hora en 5 s después de la medianoche UTC del 1/1/1970
+        val argentina = -3 * 60 * 60 * 1000L
+        val session = TestSession(backgroundScope)
+        val vm = viewModel(session, utcOffsetMsAt = { argentina })
+        vm.connect(nodoB)
+        runCurrent()
+
+        session.pushText("hola")
+        runCurrent()
+
+        assertEquals("21:00", vm.uiState.value.messages.single().time)
     }
 
     @Test
@@ -134,5 +174,18 @@ class MessagingViewModelTest {
         assertEquals(listOf(0x5678, -1), vm.uiState.value.destinations.map { it.num })
         vm.onDestinationSelected(-1)
         assertEquals(-1, vm.uiState.value.destination)
+    }
+
+    @Test
+    fun elegirUnDestinoFijaElNodoBPeroElBroadcastNo() = runTest {
+        val session = TestSession(backgroundScope)
+        val vm = viewModel(session)
+        vm.connect(nodoB)
+        runCurrent()
+
+        vm.onDestinationSelected(0x5678)
+        assertEquals(0x5678, session.settings.peerNode.value)
+        vm.onDestinationSelected(-1)
+        assertEquals(0x5678, session.settings.peerNode.value)
     }
 }

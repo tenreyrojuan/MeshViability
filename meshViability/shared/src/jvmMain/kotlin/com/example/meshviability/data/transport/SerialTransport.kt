@@ -1,6 +1,7 @@
 package com.example.meshviability.data.transport
 
 import com.fazecast.jSerialComm.SerialPort
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Puertos serie de la PC. La Heltec V3 aparece como CP2102 (/dev/ttyUSB0 en Linux, COMx en Windows). */
@@ -36,6 +39,9 @@ class SerialTransport : RadioTransport {
     @Volatile private var port: SerialPort? = null
     private var reader: Job? = null
 
+    // que dos envíos no se mezclen byte a byte en el puerto
+    private val writeMutex = Mutex()
+
     override suspend fun connect(address: String) = withContext(Dispatchers.IO) {
         disconnect()
         _state.value = ConnectionState.Connecting
@@ -47,10 +53,20 @@ class SerialTransport : RadioTransport {
             _state.value = ConnectionState.ConnectionError(reason)
             throw RadioUnavailableException(reason)
         }
-        port = p
-        write(p, StreamFraming.WAKE)
-        reader = scope.launch { readLoop(p) }
-        _state.value = ConnectionState.Connected
+        try {
+            port = p
+            write(p, StreamFraming.WAKE)
+            reader = scope.launch { readLoop(p) }
+            _state.value = ConnectionState.Connected
+        } catch (e: CancellationException) {
+            // no dejar el puerto abierto si nos cancelaron a mitad de camino
+            close()
+            throw e
+        } catch (e: Exception) {
+            close()
+            _state.value = ConnectionState.ConnectionError(e.message ?: "No se pudo iniciar la conexión USB")
+            throw e
+        }
     }
 
     private fun CoroutineScope.readLoop(p: SerialPort) {
@@ -71,7 +87,7 @@ class SerialTransport : RadioTransport {
 
     override suspend fun send(bytes: ByteArray) = withContext(Dispatchers.IO) {
         val p = port ?: throw RadioUnavailableException("Nodo desconectado")
-        write(p, StreamFraming.frame(bytes))
+        writeMutex.withLock { write(p, StreamFraming.frame(bytes)) }
     }
 
     private fun write(p: SerialPort, bytes: ByteArray) {

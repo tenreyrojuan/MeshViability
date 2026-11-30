@@ -73,6 +73,18 @@ class MeasurementViewModelTest {
     }
 
     @Test
+    fun soloCuentanLasMedicionesDelNodoB() = runTest {
+        val (session, vm) = connected()
+        session.pushText("hola")
+        session.pushText("ajeno", from = 0x9999)
+        runCurrent()
+
+        assertEquals(1, vm.uiState.value.rows.size)
+        assertEquals(1, vm.uiState.value.discarded)
+        assertEquals("Nodo B", vm.uiState.value.peerLabel)
+    }
+
+    @Test
     fun elUmbralDeSolidoEsConfigurable() = runTest {
         val (session, vm) = connected()
         session.pushText("hola", rssi = -95, snr = 4f)

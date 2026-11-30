@@ -1,10 +1,18 @@
 package com.example.meshviability.domain.link
 
 import com.example.meshviability.domain.entities.LinkQuality
+import com.example.meshviability.domain.entities.Message
 
 // Solo un paquete directo (0 saltos) mide el enlace A–B. En uno retransmitido,
 // RSSI y SNR son del último salto.
-enum class MeasurementValidity { VALID, RELAYED, UNKNOWN_HOPS, VIA_MQTT }
+enum class MeasurementValidity {
+    VALID,
+    RELAYED,
+    UNKNOWN_HOPS,
+    VIA_MQTT,
+    // llegó de un nodo que no es el B del enlace que se mide
+    OTHER_NODE,
+}
 
 fun LinkQuality.validity(acceptUnknownHops: Boolean = false): MeasurementValidity = when {
     viaMqtt -> MeasurementValidity.VIA_MQTT
@@ -12,6 +20,13 @@ fun LinkQuality.validity(acceptUnknownHops: Boolean = false): MeasurementValidit
     hops > 0 -> MeasurementValidity.RELAYED
     else -> MeasurementValidity.VALID
 }
+
+// validez de un mensaje recibido como medición del enlace con peerNodeNum (null = no se filtra por nodo)
+fun Message.measurementValidity(peerNodeNum: Int?, acceptUnknownHops: Boolean = false): MeasurementValidity? =
+    signalQuality?.let { q -> if (peerNodeNum != null && fromNodeId != peerNodeNum) MeasurementValidity.OTHER_NODE else q.validity(acceptUnknownHops) }
+
+// el nodo B: el que eligió el usuario si sigue en la lista, si no el primero conocido
+fun effectivePeer(selected: Int?, remoteNodeNums: List<Int>): Int? = selected?.takeIf { it in remoteNodeNums } ?: remoteNodeNums.firstOrNull()
 
 data class LinkEvaluation(
     val margin: LinkMargin,

@@ -52,14 +52,19 @@ private annotation class PhonePreviews
 private const val ME = 0x1234
 private const val NODE_B = 0x5678
 private const val SECOND_MS = 1000L
+// la sesión de ejemplo empieza a las 14:30 (UTC, que es la zona que usan los previews)
+private const val PREVIEW_START_MS = (14 * 60 + 30) * 60 * SECOND_MS
 
 private val nodes = listOf(MeshNode(NODE_B, "Nodo B", "B", hopsAway = 0))
 
 private fun sent(id: Int, atSeconds: Int, text: String, status: MessageStatus) =
-    Message(id, ME, NODE_B, atSeconds * SECOND_MS, text, status, signalQuality = null)
+    Message(id, ME, NODE_B, PREVIEW_START_MS + atSeconds * SECOND_MS, text, status, signalQuality = null)
 
 private fun received(id: Int, atSeconds: Int, text: String, rssi: Float, snr: Float, hops: Int? = 0) =
-    Message(id, NODE_B, ME, atSeconds * SECOND_MS, text, MessageStatus.DELIVERED, LinkQuality(rssi, snr, hops))
+    Message(
+        id, NODE_B, ME, PREVIEW_START_MS + atSeconds * SECOND_MS, text, MessageStatus.DELIVERED,
+        LinkQuality(rssi, snr, hops),
+    )
 
 private val conversation = listOf(
     sent(1, 3, "hola B, ¿me escuchás?", MessageStatus.DELIVERED),
@@ -124,7 +129,7 @@ private fun prediction(drafts: Map<LinkField, String> = emptyMap()) =
     PredictionSnapshot(LinkParameters(), drafts, nodeSettings).toUiState()
 
 private fun measurement(messages: List<Message> = measurements) =
-    MeasurementSnapshot(messages, nodes, myNodeNum = ME).toUiState()
+    MeasurementSnapshot(messages, nodes, myNodeNum = ME, sessionStartMs = PREVIEW_START_MS).toUiState()
 
 @Composable
 private fun PreviewSurface(content: @Composable () -> Unit) {

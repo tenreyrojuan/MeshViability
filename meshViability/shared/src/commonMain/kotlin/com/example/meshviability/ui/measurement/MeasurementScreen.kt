@@ -88,6 +88,11 @@ fun MeasurementContent(state: MeasurementUiState, actions: MeasurementActions, m
 private fun SummaryCard(state: MeasurementUiState, actions: MeasurementActions) {
     val clipboard = LocalClipboardManager.current
     SectionCard {
+        Text(
+            state.peerLabel?.let { "Enlace con $it" } ?: "Elegí el nodo B en Mensajería",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             SignalBars(state.overallLevel, 44.dp, description = state.overallLevelLabel)
             Column(Modifier.weight(1f)) {

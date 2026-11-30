@@ -33,6 +33,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.meshviability.data.transport.RadioDevice
@@ -203,7 +210,7 @@ private fun MessageBubble(item: MessageItem) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(item.elapsed, style = MaterialTheme.typography.labelSmall, color = muted)
+                    Text(item.time, style = MaterialTheme.typography.labelSmall, color = muted)
                     if (item.status != null && item.statusLabel != null) {
                         StatusDot(item.status.color(), 6.dp)
                         Text(item.statusLabel, style = MaterialTheme.typography.labelSmall, color = muted)
@@ -225,13 +232,27 @@ private fun Composer(state: MessagingUiState, actions: MessagingActions) {
             OutlinedTextField(
                 value = state.draft,
                 onValueChange = actions::onDraftChange,
-                modifier = Modifier.weight(1f),
+                // "preview": se ve la tecla antes que el campo, así Enter no llega a insertar el salto de línea
+                modifier = Modifier.weight(1f).onPreviewKeyEvent { event ->
+                    if (event.isSendKey()) {
+                        actions.send()       // el ViewModel decide si de verdad se puede enviar
+                        true                 // consumido: Enter solo nunca escribe un salto de línea
+                    } else {
+                        false                // Shift+Enter y el resto siguen hacia el campo
+                    }
+                },
                 placeholder = { Text(state.composerHint) },
                 enabled = state.isConnected,
-                singleLine = true,
+                maxLines = COMPOSER_MAX_LINES,
                 shape = RoundedCornerShape(24.dp),
             )
             Button(onClick = actions::send, enabled = state.canSend, shape = CircleShape) { Text("Enviar") }
         }
     }
 }
+
+// Enter (o el del teclado numérico) sin Shift; solo al bajar la tecla, si no cada pulsación contaría dos veces
+private fun KeyEvent.isSendKey(): Boolean =
+    type == KeyEventType.KeyDown && (key == Key.Enter || key == Key.NumPadEnter) && !isShiftPressed
+
+private const val COMPOSER_MAX_LINES = 5

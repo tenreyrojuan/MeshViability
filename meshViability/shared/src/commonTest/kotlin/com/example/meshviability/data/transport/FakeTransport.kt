@@ -1,5 +1,6 @@
 package com.example.meshviability.data.transport
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -22,6 +23,10 @@ class FakeTransport(
     private val fakeNodeValue: Int = 0x1234,
     private val remoteNodeValue: Int = 0x5678,
     private val connectError: String? = null,
+    // si es false, el nodo recibe el pedido de configuración pero nunca contesta el handshake
+    private val answerHandshake: Boolean = true,
+    // si no es null, cada envío falla con este mensaje (ej. el USB se desconectó)
+    private val sendError: String? = null,
 ) : RadioTransport {
 
     // estado inicial de la conexion. Desconectado
@@ -38,6 +43,10 @@ class FakeTransport(
     override val incoming: Flow<ByteArray> = _channel.receiveAsFlow()
 
     val sent = mutableListOf<ToRadio>()
+
+    // si no es null, el envío de un paquete queda "escribiendo" hasta que se complete;
+    // sirve para probar qué pasa con lo que llega mientras tanto
+    var holdPacketSends: CompletableDeferred<Unit>? = null
 
     fun push(msg: FromRadio) {
         _channel.trySend(msg.encode())
@@ -58,10 +67,12 @@ class FakeTransport(
     }
 
     override suspend fun send(bytes: ByteArray) {
+        sendError?.let { throw RadioUnavailableException(it) }
         val msg = ToRadio.ADAPTER.decode(bytes)
         sent += msg
+        if (msg.packet != null) holdPacketSends?.await()
 
-        msg.want_config_id?.let { id ->
+        msg.want_config_id?.takeIf { answerHandshake }?.let { id ->
             push(FromRadio(my_info = MyNodeInfo(my_node_num = fakeNodeValue)))
             push(FromRadio(metadata = DeviceMetadata(firmware_version = FIRMWARE_VERSION)))
             push(FromRadio(node_info = NodeInfo(num = fakeNodeValue, user = User(long_name = "Nodo A", short_name = "A"))))

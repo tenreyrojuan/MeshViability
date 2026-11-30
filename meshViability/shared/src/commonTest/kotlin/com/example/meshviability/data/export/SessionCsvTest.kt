@@ -47,6 +47,15 @@ class SessionCsvTest {
     }
 
     @Test
+    fun mensajeDeOtroNodoNoTraeMargenes() {
+        val lineas = SessionCsv.build(listOf(recibido(0)), LinkParameters(), LinkThresholds(), acceptUnknownHops = false, peerNodeNum = 99) { "n$it" }
+            .trimEnd().split("\r\n")
+        val f = lineas[1].split(",").zip(SessionCsv.HEADER).associate { (v, k) -> k to v }
+        assertEquals("OTHER_NODE", f["validez"])
+        assertEquals("", f["margen_peor_db"])
+    }
+
+    @Test
     fun enviadoTraeEstado() {
         val enviado = Message(9, 1, 2, 0, "ok", MessageStatus.FAILED, null)
         assertTrue(csv(enviado)[1].contains(",FAILED,"))

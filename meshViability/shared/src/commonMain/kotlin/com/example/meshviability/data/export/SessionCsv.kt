@@ -5,7 +5,7 @@ import com.example.meshviability.domain.link.LinkParameters
 import com.example.meshviability.domain.link.LinkThresholds
 import com.example.meshviability.domain.link.MeasurementValidity
 import com.example.meshviability.domain.link.evaluate
-import com.example.meshviability.domain.link.validity
+import com.example.meshviability.domain.link.measurementValidity
 
 /** Sesión como CSV (RFC 4180: coma y punto decimal). Una fila por mensaje, con los parámetros usados. */
 object SessionCsv {
@@ -25,6 +25,7 @@ object SessionCsv {
         parameters: LinkParameters,
         thresholds: LinkThresholds,
         acceptUnknownHops: Boolean,
+        peerNodeNum: Int? = null,
         label: (Int) -> String,
     ): String {
         val p = parameters
@@ -34,7 +35,7 @@ object SessionCsv {
         )
         val rows = messages.map { m ->
             val q = m.signalQuality
-            val validity = q?.validity(acceptUnknownHops)
+            val validity = m.measurementValidity(peerNodeNum, acceptUnknownHops)
             val e = q?.takeIf { validity == MeasurementValidity.VALID }?.evaluate(p, thresholds)
             listOf(
                 m.timeStampMs.toString(), m.id.toUInt().toString(), label(m.fromNodeId), label(m.toNodeId),

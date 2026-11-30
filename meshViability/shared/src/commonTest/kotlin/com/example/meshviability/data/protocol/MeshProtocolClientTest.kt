@@ -1,7 +1,9 @@
 package com.example.meshviability.data.protocol
 
+import com.example.meshviability.data.transport.ConnectionState
 import com.example.meshviability.data.transport.FakeTransport
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.meshtastic.proto.FromRadio
@@ -10,6 +12,8 @@ import org.meshtastic.proto.PortNum
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MeshProtocolClientTest {
@@ -41,6 +45,9 @@ class MeshProtocolClientTest {
         assertEquals(PortNum.TEXT_MESSAGE_APP, packet.decoded!!.portnum)
         assertEquals("hola malla", packet.decoded!!.payload.utf8())
         assertEquals(MeshProtocolClient.BROADCAST, packet.to)
+        assertTrue(packet.want_ack)
+        // la config del nodo falso no fija saltos: se usa el default del firmware, nunca 0
+        assertEquals(MeshProtocolClient.DEFAULT_HOP_LIMIT, packet.hop_limit)
     }
 
     @Test
@@ -125,5 +132,61 @@ class MeshProtocolClientTest {
 
         assertEquals(0x5678, fake.sent.last().packet!!.to)
         assertTrue(fake.sent.last().packet!!.want_ack)
+    }
+
+    @Test
+    fun sinRespuestaAlHandshakeFallaPorTimeout() = runTest {
+        val fake = FakeTransport(answerHandshake = false)
+        val client = MeshProtocolClient(fake, backgroundScope, handshakeTimeoutMs = 5_000L)
+        client.start()
+        client.connect("fake")
+        runCurrent()
+        assertEquals(MeshState.Configuring, client.state.value)
+
+        advanceTimeBy(5_001)
+        runCurrent()
+
+        assertIs<MeshState.Failed>(client.state.value)
+        assertEquals(ConnectionState.Disconnected, fake.connectionState.value)
+    }
+
+    @Test
+    fun handshakeCompletoNoDisparaElTimeout() = runTest {
+        val client = MeshProtocolClient(FakeTransport(), backgroundScope, handshakeTimeoutMs = 5_000L)
+        client.start()
+        client.connect("fake")
+        runCurrent()
+        assertIs<MeshState.Ready>(client.state.value)
+
+        advanceTimeBy(10_000)
+        runCurrent()
+
+        assertIs<MeshState.Ready>(client.state.value)
+    }
+
+    @Test
+    fun siFallaElPedidoDeConfiguracionQuedaFallido() = runTest {
+        val client = MeshProtocolClient(FakeTransport(sendError = "Puerto USB desconectado"), backgroundScope)
+        client.start()
+        client.connect("fake")
+        runCurrent()
+
+        assertEquals(MeshState.Failed("Puerto USB desconectado"), client.state.value)
+    }
+
+    @Test
+    fun reconectarBorraLosDatosDelNodoAnterior() = runTest {
+        val client = MeshProtocolClient(FakeTransport(), backgroundScope)
+        client.start()
+        client.connect("fake")
+        runCurrent()
+        assertEquals(FakeTransport.FIRMWARE_VERSION, client.firmwareVersion.value)
+        assertNotNull(client.loraConfig.value)
+
+        client.connect("fake")
+
+        // el reset es sincrónico: antes de que llegue la respuesta del nuevo handshake
+        assertNull(client.firmwareVersion.value)
+        assertNull(client.loraConfig.value)
     }
 }

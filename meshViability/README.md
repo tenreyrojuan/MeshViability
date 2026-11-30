@@ -48,6 +48,13 @@ retransmitido, RSSI y SNR son del último salto: se muestra como "no válido par
 anterior a 2.3 los saltos no se conocen (hop_start = 0) y esos paquetes no cuentan, salvo que se active la
 opción en Medición.
 
+Además, solo cuentan los paquetes **del nodo B**: el destino elegido en Mensajería (o el primer nodo
+conocido si no se eligió ninguno). Un paquete de cualquier otro nodo de la malla mide otro enlace, a otra
+distancia, y se descarta como "no es el nodo B del enlace". Medición muestra con qué nodo se está midiendo.
+
+Si al conectar el nodo no completa el handshake en 30 s (por ejemplo, se eligió un puerto USB que no es un
+nodo Meshtastic), la conexión falla con ese motivo en vez de quedar esperando.
+
 Lo que el nodo informa (preset → SF y BW, potencia Tx, frecuencia fijada a mano) reemplaza lo ingresado.
 `tx_power = 0` (máxima legal) y la frecuencia calculada por el firmware no llegan: se usan los valores de la
 pantalla (20 dBm y 915 MHz por defecto). Con US / Long Fast el firmware usa por defecto un canal cercano a
@@ -58,11 +65,14 @@ pantalla (20 dBm y 915 MHz por defecto). Con US / Long Fast el firmware usa por 
 ### Sin hardware (nodo simulado)
 
 En Android o escritorio: **Mensajería → Buscar nodos → "Nodo simulado (sin hardware)"**. El simulado se
-comporta como un nodo A con un nodo B a 1 km: confirma los mensajes (a veces falla, para ver "Fallido") y
-contesta con un eco cuyo RSSI/SNR sale del balance teórico más una pérdida extra al azar; ~20 % de las
-respuestas llegan retransmitidas (no válidas).
+comporta como un nodo A con un nodo B a 1 km: confirma los mensajes y contesta con un eco cuyo RSSI/SNR
+sale del balance teórico más una pérdida extra al azar; ~20 % de las respuestas llegan retransmitidas (no
+válidas). ~10 % de los mensajes se pierden ("Fallido") y otro ~10 % llega pero su ACK se demora:
+primero se ve "Fallido" y, al llegar el ACK de B, "Entregado". Al pasar del nodo simulado a una placa real,
+el historial de mensajes del otro nodo se borra.
 
-1. **Mensajería**: enviar mensajes a "Nodo B (simulado)"; ver Pendiente → Entregado/Fallido y la señal de los ecos.
+1. **Mensajería**: enviar mensajes a "Nodo B (simulado)" con el botón o con Enter (Shift+Enter es salto de
+   línea); ver Pendiente → Entregado / Fallido, la hora de envío y la señal de los ecos.
 2. **Predicción**: con los valores por defecto debe dar S −131,5 dBm, Prx −71,7 dBm, M 59,8 dB. Probar un
    valor inválido (texto, distancia 0) y ver el error; cambiar SF o NF y ver el recálculo.
 3. **Medición**: lista de ecos directos con semáforo, márgenes, RSSI esperado y pérdida extra; cambiar el
@@ -85,7 +95,9 @@ Prueba:
 2. **Teléfono**: instalar el APK, Buscar nodos (acepta los permisos de Bluetooth), elegir el nodo A. La
    primera vez Android pide el PIN de emparejamiento que muestra la pantalla del nodo (o 123456 si se fijó así).
    Un nodo conectado a otro teléfono no aparece: cerrar la app oficial de Meshtastic.
-3. Desde el teléfono enviar mensajes al nodo B (unicast): el estado pasa a Entregado cuando B confirma.
+3. Desde el teléfono enviar mensajes al nodo B (unicast): el estado pasa a Entregado cuando B confirma, o a
+   Fallido si el nodo agota los reintentos o pasan 60 s sin ACK (timeout de la app). Un ACK que llega tarde
+   lo corrige a Entregado.
 4. Desde la notebook enviar al nodo A: en el teléfono aparece cada mensaje con RSSI/SNR y, en Medición, el
    semáforo. Cargar en Predicción la distancia real entre los nodos para que la comparación tenga sentido.
 

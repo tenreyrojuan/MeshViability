@@ -3,6 +3,7 @@ package com.example.meshviability.data.transport
 import com.example.meshviability.domain.link.LinkParameters
 import com.example.meshviability.domain.link.predict
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -43,6 +44,9 @@ class SimulatedNodeTransport(
 
     private val link = LinkParameters()
 
+    // respuestas demoradas que todavía no salieron; se cancelan al desconectar
+    private val pending = mutableSetOf<Job>()
+
     override suspend fun devices() = listOf(RadioDevice(ADDRESS, "Nodo simulado (sin hardware)"))
 
     override suspend fun connect(address: String) {
@@ -53,6 +57,8 @@ class SimulatedNodeTransport(
 
     override suspend fun disconnect() {
         _state.value = ConnectionState.Disconnected
+        pending.forEach { it.cancel() }
+        pending.clear()
     }
 
     override suspend fun send(bytes: ByteArray) {
@@ -63,6 +69,8 @@ class SimulatedNodeTransport(
     }
 
     private fun push(msg: FromRadio) {
+        // desconectado no habla: ni siquiera las respuestas que quedaron en vuelo
+        if (_state.value != ConnectionState.Connected) return
         channel.trySend(msg.encode())
     }
 
@@ -88,28 +96,40 @@ class SimulatedNodeTransport(
 
     private fun answer(packet: MeshPacket) {
         val text = packet.decoded?.payload?.utf8() ?: return
-        scope.launch {
+        pending.removeAll { it.isCompleted }
+        pending += scope.launch {
             delay(ACK_DELAY_MS)
             if (packet.to != NODE_B && packet.to != BROADCAST) return@launch
-            val lost = random.nextDouble() < LOSS_PROBABILITY
-            push(ack(packet.id, from = if (lost) NODE_A else NODE_B, lost = lost))
-            if (lost) return@launch
+            val roll = random.nextDouble()
+            when {
+                // se perdió el mensaje: A agota las retransmisiones y avisa (NAK de nuestro nodo)
+                roll < LOSS_PROBABILITY -> {
+                    push(routing(packet.id, from = NODE_A, Routing.Error.MAX_RETRANSMIT))
+                    return@launch
+                }
+                // B lo recibió pero su ACK se demoró: A ya se rindió cuando llega la confirmación
+                roll < LOSS_PROBABILITY + LATE_ACK_PROBABILITY -> {
+                    push(routing(packet.id, from = NODE_A, Routing.Error.MAX_RETRANSMIT))
+                    delay(LATE_ACK_DELAY_MS)
+                    push(routing(packet.id, from = NODE_B, Routing.Error.NONE))
+                }
+                else -> push(routing(packet.id, from = NODE_B, Routing.Error.NONE))
+            }
 
             delay(REPLY_DELAY_MS)
             push(reply("eco: $text"))
         }
     }
 
-    private fun ack(requestId: Int, from: Int, lost: Boolean) = FromRadio(
+    // ACK (error NONE) o NAK de un paquete enviado
+    private fun routing(requestId: Int, from: Int, error: Routing.Error) = FromRadio(
         packet = MeshPacket(
             from = from,
             to = NODE_A,
             decoded = Data(
                 portnum = PortNum.ROUTING_APP,
                 request_id = requestId,
-                payload = Routing(
-                    error_reason = if (lost) Routing.Error.MAX_RETRANSMIT else Routing.Error.NONE,
-                ).encodeByteString(),
+                payload = Routing(error_reason = error).encodeByteString(),
             ),
         ),
     )
@@ -144,6 +164,8 @@ class SimulatedNodeTransport(
         private const val ACK_DELAY_MS = 800L
         private const val REPLY_DELAY_MS = 700L
         private const val LOSS_PROBABILITY = 0.1
+        private const val LATE_ACK_PROBABILITY = 0.1
+        private const val LATE_ACK_DELAY_MS = 1_500L
         private const val RELAY_PROBABILITY = 0.2
         private const val MIN_EXTRA_LOSS_DB = 15.0
         private const val MAX_EXTRA_LOSS_DB = 55.0

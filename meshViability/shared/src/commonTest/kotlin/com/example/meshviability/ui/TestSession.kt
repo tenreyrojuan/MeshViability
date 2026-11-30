@@ -18,11 +18,11 @@ class TestSession(scope: CoroutineScope, connectError: String? = null) {
     val repository = MeshRepository(MeshProtocolClient(fake, scope), scope, now = { 5_000L })
     val settings = LinkSettingsRepository(repository.loraSettings, scope)
 
-    fun pushText(text: String, rssi: Int = -95, snr: Float = 4f, hopStart: Int = 3, hopLimit: Int = 3) {
+    fun pushText(text: String, rssi: Int = -95, snr: Float = 4f, hopStart: Int = 3, hopLimit: Int = 3, from: Int = 0x5678) {
         fake.push(
             FromRadio(
                 packet = MeshPacket(
-                    from = 0x5678,
+                    from = from,
                     to = 0x1234,
                     id = text.hashCode(),
                     rx_rssi = rssi,

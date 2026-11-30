@@ -34,7 +34,7 @@ private val tabs = listOf("Mensajería", "Predicción", "Medición")
 fun App(platformLinks: List<RadioLink> = emptyList()) {
     val session = viewModel { SessionViewModel(platformLinks) }
     val messaging = viewModel {
-        MessagingViewModel(session.repository, session.settings, session.transport, session.sessionStartMs)
+        MessagingViewModel(session.repository, session.settings, session.transport)
     }
     val prediction = viewModel { PredictionViewModel(session.settings, session.repository.loraSettings) }
     val measurement = viewModel { MeasurementViewModel(session.repository, session.settings, session.sessionStartMs) }

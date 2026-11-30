@@ -14,8 +14,9 @@ import com.example.meshviability.domain.link.LinkLevel
 import com.example.meshviability.domain.link.LinkParameters
 import com.example.meshviability.domain.link.LinkThresholds
 import com.example.meshviability.domain.link.MeasurementValidity
+import com.example.meshviability.domain.link.effectivePeer
 import com.example.meshviability.domain.link.evaluate
-import com.example.meshviability.domain.link.validity
+import com.example.meshviability.domain.link.measurementValidity
 import com.example.meshviability.ui.formatDecimal
 import com.example.meshviability.ui.formatElapsed
 import com.example.meshviability.ui.formatInput
@@ -57,6 +58,7 @@ data class ChartBar(val marginDb: Double, val level: LinkLevel)
 data class MeasurementUiState(
     val rows: List<MeasurementRow> = emptyList(),   // la más reciente primero
     val discarded: Int = 0,
+    val peerLabel: String? = null,                  // nodo B del enlace; null si todavía no hay ninguno
     val distance: String = "",
     val averageWorstMargin: String? = null,
     val averageExtraLoss: String? = null,
@@ -93,6 +95,7 @@ internal data class MeasurementSnapshot(
     val messages: List<Message>,
     val nodes: List<MeshNode> = emptyList(),
     val myNodeNum: Int? = null,
+    val peerNodeNum: Int? = null,
     val parameters: LinkParameters = LinkParameters(),
     val thresholds: LinkThresholds = LinkThresholds(),
     val acceptUnknownHops: Boolean = false,
@@ -106,7 +109,7 @@ private const val CHART_MAX_BARS = 40
 
 internal fun MeasurementSnapshot.toUiState(): MeasurementUiState {
     val received = messages.mapNotNull { m -> m.signalQuality?.let { m to it } }
-    val valid = received.filter { (_, q) -> q.validity(acceptUnknownHops) == MeasurementValidity.VALID }
+    val valid = received.filter { (m, _) -> m.measurementValidity(peerNodeNum, acceptUnknownHops) == MeasurementValidity.VALID }
     val rows = valid.map { (m, q) -> row(m, q) }
 
     val avgWorst = rows.takeIf { it.isNotEmpty() }?.map { it.evaluation.margin.worstDb }?.average()
@@ -117,7 +120,8 @@ internal fun MeasurementSnapshot.toUiState(): MeasurementUiState {
     return MeasurementUiState(
         rows = rows.asReversed(),
         discarded = received.size - valid.size,
-        distance = "${formatInput(parameters.distanceKm)}\u00A0km",
+        peerLabel = peerNodeNum?.let { nodeLabel(it, nodes, myNodeNum) },
+        distance ="${formatInput(parameters.distanceKm)}\u00A0km",
         averageWorstMargin = avgWorst?.let { "${formatDecimal(it)} dB" },
         averageExtraLoss = avgExtra?.let { "${formatDecimal(it)} dB" },
         overallLevel = overall,
@@ -189,6 +193,7 @@ class MeasurementViewModel(
         val parameters: LinkParameters,
         val thresholds: LinkThresholds,
         val acceptUnknownHops: Boolean,
+        val selectedPeer: Int?,
     )
 
     private val drafts = MutableStateFlow<Map<ThresholdField, String>>(emptyMap())
@@ -199,7 +204,13 @@ class MeasurementViewModel(
         Inputs(m, n, (s as? MeshState.Ready)?.myNodeNum)
     }
 
-    private val criteria = combine(settings.parameters, settings.thresholds, settings.acceptUnknownHops, ::Criteria)
+    private val criteria = combine(
+        settings.parameters,
+        settings.thresholds,
+        settings.acceptUnknownHops,
+        settings.peerNode,
+        ::Criteria,
+    )
 
     val uiState: StateFlow<MeasurementUiState> =
         combine(inputs, criteria, drafts, thresholdError, exportNotice) { inputs, criteria, drafts, error, notice ->
@@ -207,6 +218,7 @@ class MeasurementViewModel(
                 messages = inputs.messages,
                 nodes = inputs.nodes,
                 myNodeNum = inputs.myNodeNum,
+                peerNodeNum = effectivePeer(criteria.selectedPeer, inputs.nodes.map { it.num }),
                 parameters = criteria.parameters,
                 thresholds = criteria.thresholds,
                 acceptUnknownHops = criteria.acceptUnknownHops,
@@ -241,12 +253,14 @@ class MeasurementViewModel(
         val me = (repository.state.value as? MeshState.Ready)?.myNodeNum
         val nodes = repository.remoteNodes.value
         val messages = repository.messages.value
+        val peer = effectivePeer(settings.peerNode.value, nodes.map { it.num })
         exportNotice.value = "CSV copiado al portapapeles. Mensajes: ${messages.size}"
         return SessionCsv.build(
             messages,
             settings.parameters.value,
             settings.thresholds.value,
             settings.acceptUnknownHops.value,
+            peerNodeNum = peer,
         ) { nodeLabel(it, nodes, me) }
     }
 }

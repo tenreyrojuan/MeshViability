@@ -1,5 +1,7 @@
 package com.example.meshviability.data.repository
 
+import com.example.meshviability.data.log.MeshLog
+import com.example.meshviability.data.log.nodeHex
 import com.example.meshviability.data.mapper.toDeliveryUpdateOrNull
 import com.example.meshviability.data.mapper.toLoraSettings
 import com.example.meshviability.data.mapper.toMessageOrNull
@@ -10,7 +12,9 @@ import com.example.meshviability.domain.entities.LoraSettings
 import com.example.meshviability.domain.entities.MeshNode
 import com.example.meshviability.domain.entities.Message
 import com.example.meshviability.domain.entities.MessageStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +25,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import org.meshtastic.proto.MeshPacket
 
 /**
@@ -30,8 +35,9 @@ import org.meshtastic.proto.MeshPacket
  */
 class MeshRepository(
     private val client: MeshProtocolClient,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val now: () -> Long,
+    private val ackTimeoutMs: Long = ACK_TIMEOUT_MS,
 ) {
 
     val state: StateFlow<MeshState> = client.state
@@ -52,33 +58,108 @@ class MeshRepository(
     private val _messages = MutableStateFlow<List<Message>>(emptyList())
     val messages: StateFlow<List<Message>> = _messages.asStateFlow()
 
+    // último nodo con el que se completó el handshake; para detectar un cambio de nodo
+    private var ultimoNodoNum: Int? = null
+
     init {
         client.start()
         client.packets
             .onEach(::handlePacket)
             .launchIn(scope)
+
+        client.state
+            .onEach { state ->
+                when (state) {
+                    is MeshState.Disconnected, is MeshState.Failed -> {
+                        // sin conexión no llegan ACK ni NAK: queda fallido. Si después llega el ACK
+                        // del destinatario igual pasa a entregado (ver appliesTo).
+                        setStatus(MessageStatus.FAILED, "conexión perdida") { it.status == MessageStatus.PENDING }
+                    }
+                    is MeshState.Ready -> {
+                        // mezclar sesiones de nodos distintos ensucia las mediciones y el "yo";
+                        // al cambiar de nodo se descarta el historial. Reconectar al mismo lo conserva.
+                        val anterior = ultimoNodoNum
+                        if (anterior != null && anterior != state.myNodeNum) {
+                            MeshLog.log("MENSAJE", "cambio de nodo ${nodeHex(anterior)} → ${nodeHex(state.myNodeNum)}: historial borrado")
+                            _messages.update { emptyList() }
+                        }
+                        ultimoNodoNum = state.myNodeNum
+                    }
+                    else -> Unit
+                }
+            }
+            .launchIn(scope)
     }
 
     private fun handlePacket(packet: MeshPacket) {
-        // ¿es un mensaje de texto? → agregarlo a la lista
+        // ¿es un mensaje de texto? → agregarlo a la lista, salvo que ya lo tengamos (mismo id y mismo origen)
         packet.toMessageOrNull(receivedAt = now())?.let { msg ->
-            _messages.update { it + msg }
+            var agregado = false
+            _messages.update { list ->
+                // update puede reintentar la lambda: por eso el flag se recalcula en cada intento
+                agregado = list.none { it.id == msg.id && it.fromNodeId == msg.fromNodeId }
+                if (agregado) list + msg else list
+            }
+            if (agregado) {
+                MeshLog.log("MENSAJE", "texto de ${nodeHex(msg.fromNodeId)}: \"${msg.content}\"")
+            } else {
+                MeshLog.log("MENSAJE", "texto repetido de ${nodeHex(msg.fromNodeId)} id ${msg.id}: ignorado")
+            }
         }
 
         // ¿es una confirmación? → actualizar el estado del mensaje original
         packet.toDeliveryUpdateOrNull()?.let { update ->
-            _messages.update { list ->
-                list.map { msg -> if (update.appliesTo(msg)) msg.copy(status = update.status) else msg }
+            val tipo = if (update.status == MessageStatus.DELIVERED) "ACK de" else "NAK de"
+            val aplicada = setStatus(update.status, "$tipo ${nodeHex(update.fromNodeId)}") { update.appliesTo(it) }
+            if (!aplicada) {
+                val original = _messages.value.firstOrNull { it.id == update.messageId }
+                val porque = when {
+                    original == null -> "id desconocido"
+                    original.status != MessageStatus.PENDING &&
+                        (update.status != MessageStatus.DELIVERED || original.status == MessageStatus.DELIVERED) ->
+                        "ya estaba ${original.status}"
+                    else -> "no es el destinatario"     // ACK de nuestro nodo o de un repetidor
+                }
+                MeshLog.log("MENSAJE", "confirmación de ${nodeHex(update.fromNodeId)} para id ${update.messageId} ignorada ($porque)")
             }
         }
     }
 
-    // En unicast, solo el ACK del destinatario confirma la entrega; el de otro nodo
-    // (el nuestro o un repetidor) solo dice que el paquete salió a la malla.
+    // cambia el estado de los mensajes que cumplen onlyIf y deja en el log cada cambio con su motivo.
+    // devuelve si cambió alguno.
+    private fun setStatus(newStatus: MessageStatus, reason: String, onlyIf: (Message) -> Boolean): Boolean {
+        var cambiados = emptyList<Message>()    // mensajes antes del cambio
+        _messages.update { list ->
+            // update puede reintentar la lambda: por eso la lista de cambios se reinicia en cada intento
+            cambiados = emptyList()
+            list.map { msg ->
+                if (onlyIf(msg) && msg.status != newStatus) {
+                    cambiados = cambiados + msg
+                    msg.copy(status = newStatus)
+                } else {
+                    msg
+                }
+            }
+        }
+        // se loguea después del update, así cada cambio sale una sola vez
+        cambiados.forEach { MeshLog.log("MENSAJE", "id ${it.id}: ${it.status} → $newStatus ($reason)") }
+        return cambiados.isNotEmpty()
+    }
+
+    // Cada confirmación es evidencia de distinta fuerza, y no siempre llegan en orden: el NAK del
+    // firmware o el timeout de la app pueden llegar antes que un ACK tardío del destinatario.
+    // Ese ACK igual gana, porque es prueba de entrega.
     private fun DeliveryUpdate.appliesTo(msg: Message): Boolean {
-        if (msg.id != messageId || msg.status != MessageStatus.PENDING) return false
-        if (status == MessageStatus.FAILED) return true
-        return msg.toNodeId == MeshProtocolClient.BROADCAST || fromNodeId == msg.toNodeId
+        if (msg.id != messageId) return false
+        return when (status) {
+            // Prueba de entrega: gana siempre, aunque antes hayamos dado el mensaje por fallido.
+            // En unicast solo vale el ACK del destinatario; el de otro nodo (el nuestro o un
+            // repetidor) solo dice que el paquete salió a la malla.
+            MessageStatus.DELIVERED -> msg.status != MessageStatus.DELIVERED &&
+                (msg.toNodeId == MeshProtocolClient.BROADCAST || fromNodeId == msg.toNodeId)
+            // Un error nunca pisa una entrega ya confirmada ni otro error anterior.
+            else -> msg.status == MessageStatus.PENDING
+        }
     }
 
     suspend fun connect(address: String) = client.connect(address)
@@ -86,8 +167,12 @@ class MeshRepository(
     suspend fun disconnect() = client.disconnect()
 
     suspend fun sendText(text: String, to: Int = MeshProtocolClient.BROADCAST) {
-        val id = client.sendText(text, to)
-        val myNodeId = (client.state.value as? MeshState.Ready)?.myNodeNum ?: 0
+        val myNodeId = (client.state.value as? MeshState.Ready)?.myNodeNum
+            ?: error("El nodo todavía no terminó el handshake")
+        val id = client.newPacketId()
+        // Se registra ANTES de transmitir: mientras send() está suspendido escribiendo al nodo
+        // ya se pueden procesar paquetes entrantes, y una confirmación que llega antes que su
+        // mensaje no encuentra a quién aplicarse y se pierde.
         val mine = Message(
             id = id,
             fromNodeId = myNodeId,
@@ -98,6 +183,28 @@ class MeshRepository(
             signalQuality = null,             // los mensajes propios no se miden
         )
         _messages.update { it + mine }
+        MeshLog.log("MENSAJE", "id $id pendiente → ${nodeHex(to)}")
+        // si no llega ningún ACK ni NAK, pasado el timeout se da por fallido
+        scope.launch {
+            delay(ackTimeoutMs)
+            setStatus(MessageStatus.FAILED, "timeout de la app (${ackTimeoutMs / 1000} s)") {
+                it.id == id && it.status == MessageStatus.PENDING
+            }
+        }
+        try {
+            client.sendText(text, to, id = id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // no llegó al nodo: no va a haber ni ACK ni NAK
+            setStatus(MessageStatus.FAILED, "no se pudo escribir al nodo: ${e.message ?: "error desconocido"}") { it.id == id }
+            throw e
+        }
     }
 
+    companion object {
+        // más que los reintentos del firmware (~3), así su NAK suele llegar primero.
+        // este timeout es el respaldo para cuando no llega nada.
+        const val ACK_TIMEOUT_MS = 60_000L
+    }
 }
