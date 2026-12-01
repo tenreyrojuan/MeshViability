@@ -397,6 +397,34 @@ class MeshRepositoryTest {
         assertEquals(20, settings!!.txPowerDbm)
     }
 
+    // desconectado, la config que quedó ya no manda: la UI vuelve a modo manual
+    @Test
+    fun sinConexionNoHayConfiguracionDelNodo() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+        assertEquals(ModemPreset.LONG_FAST, repo.loraSettings.value?.preset)
+
+        fake.drop()
+        runCurrent()
+
+        assertNull(repo.loraSettings.value)
+    }
+
+    @Test
+    fun cadaMedicionGuardaElPresetConElQueLlego() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola"))
+        runCurrent()
+
+        assertEquals(ModemPreset.LONG_FAST, repo.messages.value.single().signalQuality!!.preset)
+    }
+
     @Test
     fun unicastSeConfirmaConElAckDelDestinatario() = runTest {
         val fake = FakeTransport()

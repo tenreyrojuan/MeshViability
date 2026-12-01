@@ -60,7 +60,36 @@ distancia, y se descarta como "no es el nodo B del enlace". Medición muestra co
 Si al conectar el nodo no completa el handshake en 30 s (por ejemplo, se eligió un puerto USB que no es un
 nodo Meshtastic), la conexión falla con ese motivo en vez de quedar esperando.
 
-Lo que el nodo informa (preset → SF y BW, potencia Tx, frecuencia fijada a mano) reemplaza lo ingresado.
+**Preset en vez de SF y ancho de banda sueltos.** En Predicción se elige un preset de Meshtastic, y el
+preset define SF, ancho de banda y SNR mínimo. Así no se puede armar una combinación que la radio no usa.
+Valores verificados contra la documentación oficial y el firmware (`MeshRadio.h`):
+
+| Preset | SF | BW | CR |
+|---|---|---|---|
+| Short Turbo | 7 | 500 kHz | 4/5 |
+| Short Fast | 7 | 250 kHz | 4/5 |
+| Short Slow | 8 | 250 kHz | 4/5 |
+| Medium Fast | 9 | 250 kHz | 4/5 |
+| Medium Slow | 10 | 250 kHz | 4/5 |
+| Long Turbo | 11 | 500 kHz | 4/8 |
+| **Long Fast** (por defecto) | 11 | 250 kHz | 4/5 |
+| Long Moderate | 11 | 125 kHz | 4/8 |
+| Long Slow (obsoleto desde 2.7) | 12 | 125 kHz | 4/8 |
+
+SNR mínimo por SF (hojas de datos de Semtech): SF7 −7,5 · SF8 −10 · SF9 −12,5 · SF10 −15 · SF11 −17,5 ·
+SF12 −20 dB. Con un nodo conectado que informa su preset, el selector queda bloqueado ("Informado por el
+nodo"). Sin nodo, se elige a mano. Si el nodo usa un preset de otra región (Lite, Narrow, Tiny), la app
+avisa y deja elegir a mano.
+
+**Distancia real entre nodos** (en m o km), en Predicción y en Medición. Sin distancia no se calculan el
+margen previsto, el RSSI esperado ni la pérdida extra. Si la pérdida extra da más de 3 dB negativa
+(más señal que en espacio libre), se muestra una advertencia en vez del número. Con RSSI mayor que
+−50 dBm se avisa que los nodos están muy cerca y que el SNR puede estar saturado.
+
+**Medición no mezcla presets**: cada medición guarda el preset con que llegó. Las de otro preset se
+descartan (motivo `OTHER_PRESET`, quedan en el CSV) y se avisa en pantalla.
+
+Lo que el nodo informa (preset, potencia Tx, frecuencia fijada a mano) reemplaza lo ingresado.
 `tx_power = 0` (máxima legal) y la frecuencia calculada por el firmware no llegan: se usan los valores de la
 pantalla (20 dBm y 915 MHz por defecto). Con US / Long Fast el firmware usa por defecto un canal cercano a
 906,875 MHz; si se quiere precisión, ingresar esa frecuencia.
@@ -78,8 +107,9 @@ el historial de mensajes del otro nodo se borra.
 
 1. **Mensajería**: enviar mensajes a "Nodo B (simulado)" con el botón o con Enter (Shift+Enter es salto de
    línea); ver Pendiente → Entregado / Fallido, la hora de envío y la señal de los ecos.
-2. **Predicción**: con los valores por defecto debe dar S −131,5 dBm, Prx −71,7 dBm, M 59,8 dB. Probar un
-   valor inválido (texto, distancia 0) y ver el error; cambiar SF o NF y ver el recálculo.
+2. **Predicción**: con los valores por defecto y distancia 1 km debe dar S −131,5 dBm, Prx −71,7 dBm,
+   M 59,8 dB. Probar un valor inválido (texto, distancia 0, potencia 40 dBm) y ver el error; desconectado,
+   cambiar el preset o tocar "Heltec V3 (≈ 9 dB)" y ver el recálculo.
 3. **Medición**: lista de ecos directos con semáforo, márgenes, RSSI esperado y pérdida extra; cambiar el
    umbral de "Sólido" y ver cómo cambian los colores; "Copiar sesión como CSV" y pegar en una planilla.
 

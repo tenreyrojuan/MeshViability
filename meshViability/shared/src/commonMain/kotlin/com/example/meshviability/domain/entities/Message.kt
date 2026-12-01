@@ -1,5 +1,7 @@
 package com.example.meshviability.domain.entities
 
+import com.example.meshviability.domain.link.ModemPreset
+
 enum class MessageStatus {
     PENDING,
     // el destinatario confirmó (o, en broadcast, alguien lo retransmitió)
@@ -15,6 +17,9 @@ data class LinkQuality(
     val snrDb : Float,  // relacion señal ruido
     val hops : Int?, // saltos. Por cuantos nodos pasaron por la señal. Puede no haber
     val viaMqtt: Boolean = false,
+    // preset de la radio cuando llegó el paquete; null si no se conocía. Mediciones con presets
+    // distintos no se comparan: el SF y el ancho de banda cambian la sensibilidad.
+    val preset: ModemPreset? = null,
 )
 
 data class Message (

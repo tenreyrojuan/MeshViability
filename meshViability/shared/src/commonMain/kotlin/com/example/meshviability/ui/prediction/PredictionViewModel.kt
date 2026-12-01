@@ -4,15 +4,24 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.meshviability.data.repository.LinkSettingsRepository
 import com.example.meshviability.domain.entities.LoraSettings
+import com.example.meshviability.domain.link.DistanceUnit
 import com.example.meshviability.domain.link.LinkLevel
 import com.example.meshviability.domain.link.LinkParameters
 import com.example.meshviability.domain.link.LinkThresholds
-import com.example.meshviability.domain.link.SpreadingFactor
+import com.example.meshviability.domain.link.ModemPreset
 import com.example.meshviability.domain.link.predict
+import com.example.meshviability.ui.DISTANCE_MISSING_FOR_PREDICTION
+import com.example.meshviability.ui.DistanceEditor
+import com.example.meshviability.ui.DistanceUi
+import com.example.meshviability.ui.detail
+import com.example.meshviability.ui.distanceUi
 import com.example.meshviability.ui.formatDecimal
+import com.example.meshviability.ui.formatDistance
 import com.example.meshviability.ui.formatInput
 import com.example.meshviability.ui.measurement.label
 import com.example.meshviability.ui.parseDecimal
+import com.example.meshviability.ui.presetSource
+import com.example.meshviability.ui.radioSummary
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -21,38 +30,46 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlin.math.abs
 
-private const val HZ_PER_KHZ = 1000.0
-private const val NO_NODE_SUMMARY = "Sin nodo conectado: parámetros ingresados a mano"
+private const val NO_NODE_SUMMARY = "Sin nodo conectado: los valores se ingresan a mano"
 
 enum class LinkSection(val title: String) {
     RADIO("Radio"),
     TRANSMITTER("Transmisor (nodo A)"),
     RECEIVER("Receptor (nodo B)"),
-    PATH("Trayecto"),
+    PATH("Frecuencia"),
 }
 
+// campos numéricos editables, con el rango que se acepta. SF y ancho de banda no están: los fija el preset.
 enum class LinkField(
     val label: String,
     val unit: String,
     val section: LinkSection,
     val hint: String?,
-    val mustBePositive: Boolean,
+    val min: Double,
+    val max: Double,
     val read: (LinkParameters) -> Double,
     val write: (LinkParameters, Double) -> LinkParameters,
 ) {
-    TX_POWER("Potencia", "dBm", LinkSection.TRANSMITTER, "Heltec V3: 21 ± 1 dBm", false, { it.txPowerDbm }, { p, v -> p.copy(txPowerDbm = v) }),
-    TX_CABLE_LOSS("Pérdida cable", "dB", LinkSection.TRANSMITTER, null, false, { it.txCableLossDb }, { p, v -> p.copy(txCableLossDb = v) }),
-    TX_ANTENNA_GAIN("Ganancia antena", "dBi", LinkSection.TRANSMITTER, null, false, { it.txAntennaGainDbi }, { p, v -> p.copy(txAntennaGainDbi = v) }),
-    RX_ANTENNA_GAIN("Ganancia antena", "dBi", LinkSection.RECEIVER, null, false, { it.rxAntennaGainDbi }, { p, v -> p.copy(rxAntennaGainDbi = v) }),
-    RX_CABLE_LOSS("Pérdida cable", "dB", LinkSection.RECEIVER, null, false, { it.rxCableLossDb }, { p, v -> p.copy(rxCableLossDb = v) }),
-    FREQUENCY("Frecuencia", "MHz", LinkSection.PATH, null, true, { it.frequencyMhz }, { p, v -> p.copy(frequencyMhz = v) }),
-    DISTANCE("Distancia", "km", LinkSection.PATH, null, true, { it.distanceKm }, { p, v -> p.copy(distanceKm = v) }),
-    BANDWIDTH("Ancho de banda", "kHz", LinkSection.RADIO, null, true, { it.bandwidthHz / HZ_PER_KHZ }, { p, v -> p.copy(bandwidthHz = v * HZ_PER_KHZ) }),
-    NOISE_FIGURE("Factor de ruido", "dB", LinkSection.RADIO, "Típico 6 dB · Heltec V3 ≈ 9 dB", false, { it.noiseFigureDb }, { p, v -> p.copy(noiseFigureDb = v) }),
+    TX_POWER("Potencia", "dBm", LinkSection.TRANSMITTER, "Heltec V3: hasta 22 dBm", -10.0, 30.0, { it.txPowerDbm }, { p, v -> p.copy(txPowerDbm = v) }),
+    TX_CABLE_LOSS("Pérdida cable", "dB", LinkSection.TRANSMITTER, null, 0.0, 20.0, { it.txCableLossDb }, { p, v -> p.copy(txCableLossDb = v) }),
+    TX_ANTENNA_GAIN("Ganancia antena", "dBi", LinkSection.TRANSMITTER, null, -10.0, 20.0, { it.txAntennaGainDbi }, { p, v -> p.copy(txAntennaGainDbi = v) }),
+    RX_ANTENNA_GAIN("Ganancia antena", "dBi", LinkSection.RECEIVER, null, -10.0, 20.0, { it.rxAntennaGainDbi }, { p, v -> p.copy(rxAntennaGainDbi = v) }),
+    RX_CABLE_LOSS("Pérdida cable", "dB", LinkSection.RECEIVER, null, 0.0, 20.0, { it.rxCableLossDb }, { p, v -> p.copy(rxCableLossDb = v) }),
+    FREQUENCY("Frecuencia", "MHz", LinkSection.PATH, "Por defecto 915 MHz (banda ISM de la región US)", 137.0, 2500.0, { it.frequencyMhz }, { p, v -> p.copy(frequencyMhz = v) }),
+    NOISE_FIGURE("Factor de ruido (NF)", "dB", LinkSection.RADIO, "Típico 6 dB · Heltec V3 ≈ 9 dB", 0.0, 20.0, { it.noiseFigureDb }, { p, v -> p.copy(noiseFigureDb = v) }),
     ;
 
-    fun parse(text: String): Double? = parseDecimal(text)?.takeIf { !mustBePositive || it > 0.0 }
+    fun parse(text: String): Double? = parseDecimal(text)?.takeIf { it in min..max }
+
+    fun error(text: String): String? = when {
+        parseDecimal(text) == null -> "Ingresá un número"
+        parse(text) == null -> "Tiene que estar entre ${number(min)} y ${number(max)} $unit"
+        else -> null
+    }
 }
+
+// "−10", "2,5": como se lee, con signo menos tipográfico y coma decimal
+private fun number(value: Double): String = formatInput(value).replace('-', '−').replace('.', ',')
 
 data class FieldUi(
     val field: LinkField,
@@ -64,27 +81,39 @@ data class FieldUi(
 
 data class FieldSectionUi(val section: LinkSection, val fields: List<FieldUi>)
 
+// una opción del selector de preset
+data class PresetOptionUi(val preset: ModemPreset, val label: String, val detail: String, val selected: Boolean)
+
+// atajo para el factor de ruido: un toque y queda cargado
+data class NoiseFigureOptionUi(val label: String, val text: String, val selected: Boolean)
+
 // una línea del balance: Ptx − cables + antenas − L0 = Prx; Prx − S = M
 data class BudgetLine(val label: String, val value: String, val isTotal: Boolean = false)
 
+// lo que depende de la distancia (pérdida, Prx, margen, nivel) es null si todavía no se ingresó
 data class PredictionResultUi(
     val noise: String,
     val sensitivity: String,
-    val pathLoss: String,
-    val rxPower: String,
-    val margin: String,
     val maxRange: String,
-    val level: LinkLevel,
-    val levelLabel: String,
+    val pathLoss: String?,
+    val rxPower: String?,
+    val margin: String?,
+    val level: LinkLevel?,
+    val levelLabel: String?,
     val marginCaption: String,
 )
 
 data class PredictionUiState(
     val sections: List<FieldSectionUi> = emptyList(),
-    val spreadingFactor: SpreadingFactor = SpreadingFactor.SF11,
-    val spreadingFactorFromNode: Boolean = false,
-    val spreadingFactorLabel: String = "Factor de dispersión",
+    val preset: ModemPreset = ModemPreset.DEFAULT,
+    val presetOptions: List<PresetOptionUi> = emptyList(),
+    val presetLocked: Boolean = false,
+    val presetSupportingText: String = presetSource(null),
+    val presetDetail: String = "",
+    val noiseFigureOptions: List<NoiseFigureOptionUi> = emptyList(),
+    val distance: DistanceUi = DistanceUi("", DistanceUnit.METERS, isError = false, supportingText = DISTANCE_MISSING_FOR_PREDICTION),
     val nodeSummary: String = NO_NODE_SUMMARY,
+    val radioSummary: String = "",
     val result: PredictionResultUi? = null,
     val budget: List<BudgetLine> = emptyList(),
 ) {
@@ -96,57 +125,70 @@ internal data class PredictionSnapshot(
     val drafts: Map<LinkField, String> = emptyMap(),
     val node: LoraSettings? = null,
     val thresholds: LinkThresholds = LinkThresholds(),
+    val distanceUnit: DistanceUnit = DistanceUnit.METERS,
+    val distanceDraft: String? = null,
+)
+
+private val NOISE_FIGURE_OPTIONS = listOf(
+    "Típico (6 dB)" to ModemPreset.DEFAULT_NOISE_FIGURE_DB,
+    "Heltec V3 (≈ 9 dB)" to ModemPreset.HELTEC_V3_NOISE_FIGURE_DB,
 )
 
 internal fun PredictionSnapshot.toUiState(): PredictionUiState {
     val fromNode = fieldsFromNode(node)
     val fields = LinkField.entries.map { field ->
         val text = shownText(field, parameters, drafts[field])
-        val isError = field.parse(text) == null
+        val error = field.error(text)
         val provided = field in fromNode
         FieldUi(
             field = field,
             text = text,
-            isError = isError,
+            isError = error != null,
             fromNode = provided,
-            supportingText = when {
-                isError -> if (field.mustBePositive) "Número mayor que 0" else "Número inválido"
-                provided -> "Informado por el nodo"
-                else -> field.hint
-            },
+            supportingText = error ?: if (provided) "Informado por el nodo" else field.hint,
         )
     }
-    val valid = fields.none { it.isError }
+    val distance = distanceUi(parameters.distanceKm, distanceUnit, distanceDraft, DISTANCE_MISSING_FOR_PREDICTION)
+    val valid = fields.none { it.isError } && !distance.isError
     val p = parameters.predict()
-    val level = thresholds.classify(p.marginDb)
+    val margin = p.marginDb
+    val level = margin?.let { thresholds.classify(it) }
+    val preset = parameters.preset
     return PredictionUiState(
         sections = LinkSection.entries.map { section -> FieldSectionUi(section, fields.filter { it.field.section == section }) },
-        spreadingFactor = parameters.spreadingFactor,
-        spreadingFactorFromNode = node?.spreadingFactor != null,
-        spreadingFactorLabel = if (node?.spreadingFactor != null) "Factor de dispersión (del nodo)" else "Factor de dispersión",
-        nodeSummary = node?.let { s ->
-            "Configuración del nodo: ${s.preset?.name ?: "parámetros manuales"} · Región ${s.region}"
-        } ?: NO_NODE_SUMMARY,
+        preset = preset,
+        presetOptions = ModemPreset.entries.map { PresetOptionUi(it, it.label, it.detail(), selected = it == preset) },
+        presetLocked = node?.preset != null,
+        presetSupportingText = presetSource(node),
+        presetDetail = "${preset.detail()} · CR ${preset.codingRate} · SNR mínimo ${signed(preset.spreadingFactor.requiredSnrDb)} dB",
+        noiseFigureOptions = NOISE_FIGURE_OPTIONS.map { (label, value) ->
+            NoiseFigureOptionUi(label, formatInput(value), selected = parameters.noiseFigureDb == value)
+        },
+        distance = distance,
+        nodeSummary = node?.let { s -> "Nodo conectado: radio ${s.reportedRadio} · Región ${s.region}" } ?: NO_NODE_SUMMARY,
+        radioSummary = radioSummary(parameters, node),
         result = if (!valid) null else PredictionResultUi(
             noise = "${formatDecimal(p.noiseDbm)} dBm",
             sensitivity = "${formatDecimal(p.sensitivityDbm)} dBm",
-            pathLoss = "${formatDecimal(p.pathLossDb)} dB",
-            rxPower = "${formatDecimal(p.rxPowerDbm)} dBm",
-            margin = "${formatDecimal(p.marginDb)} dB",
             maxRange = "${formatDecimal(p.maxRangeKm)} km",
+            pathLoss = p.pathLossDb?.let { "${formatDecimal(it)} dB" },
+            rxPower = p.rxPowerDbm?.let { "${formatDecimal(it)} dBm" },
+            margin = margin?.let { "${formatDecimal(it)} dB" },
             level = level,
-            levelLabel = level.label(),
-            marginCaption = "Margen previsto a ${formatInput(parameters.distanceKm)} km",
+            levelLabel = level?.label(),
+            marginCaption = parameters.distanceKm
+                ?.let { "Margen previsto a ${formatDistance(it, distanceUnit)}" }
+                ?: DISTANCE_MISSING_FOR_PREDICTION,
         ),
-        budget = if (!valid) emptyList() else with(parameters) {
+        budget = if (!valid || margin == null) emptyList() else with(parameters) {
             listOf(
                 BudgetLine("Potencia de transmisión", "${signed(txPowerDbm)} dBm"),
                 BudgetLine("Pérdida en cables", "${loss(txCableLossDb + rxCableLossDb)} dB"),
                 BudgetLine("Ganancia de antenas", "${signed(txAntennaGainDbi + rxAntennaGainDbi)} dBi"),
-                BudgetLine("Pérdida en espacio libre (L0)", "${loss(p.pathLossDb)} dB"),
-                BudgetLine("Potencia recibida (Prx)", "${signed(p.rxPowerDbm)} dBm", isTotal = true),
+                BudgetLine("Pérdida en espacio libre (L0)", "${loss(p.pathLossDb ?: 0.0)} dB"),
+                BudgetLine("Potencia recibida (Prx)", "${signed(p.rxPowerDbm ?: 0.0)} dBm", isTotal = true),
                 BudgetLine("Sensibilidad (S)", "${signed(p.sensitivityDbm)} dBm"),
-                BudgetLine("Margen (Prx − S)", "${signed(p.marginDb)} dB", isTotal = true),
+                BudgetLine("Margen (Prx − S)", "${signed(margin)} dB", isTotal = true),
             )
         },
     )
@@ -169,12 +211,13 @@ private fun fieldsFromNode(node: LoraSettings?): Set<LinkField> = buildSet {
     if (node == null) return@buildSet
     if (node.txPowerDbm != null) add(LinkField.TX_POWER)
     if (node.frequencyMhz != null) add(LinkField.FREQUENCY)
-    if (node.bandwidthHz != null) add(LinkField.BANDWIDTH)
 }
 
 interface PredictionActions {
     fun onFieldChange(field: LinkField, text: String)
-    fun onSpreadingFactorChange(sf: SpreadingFactor)
+    fun onPresetChange(preset: ModemPreset)
+    fun onDistanceChange(text: String)
+    fun onDistanceUnitChange(unit: DistanceUnit)
 }
 
 class PredictionViewModel(
@@ -184,10 +227,13 @@ class PredictionViewModel(
 
     // lo que el usuario escribió, aunque todavía no sea un número válido
     private val drafts = MutableStateFlow<Map<LinkField, String>>(emptyMap())
+    private val distance = DistanceEditor(settings)
+
+    private val distanceInput = combine(settings.distanceUnit, distance.draft, ::Pair)
 
     val uiState: StateFlow<PredictionUiState> =
-        combine(settings.parameters, drafts, nodeSettings, settings.thresholds) { params, drafts, node, thresholds ->
-            PredictionSnapshot(params, drafts, node, thresholds).toUiState()
+        combine(settings.parameters, drafts, nodeSettings, settings.thresholds, distanceInput) { params, drafts, node, thresholds, (unit, draft) ->
+            PredictionSnapshot(params, drafts, node, thresholds, unit, draft).toUiState()
         }.stateIn(viewModelScope, SharingStarted.Eagerly, PredictionUiState())
 
     override fun onFieldChange(field: LinkField, text: String) {
@@ -195,5 +241,12 @@ class PredictionViewModel(
         field.parse(text)?.let { value -> settings.updateParameters { field.write(it, value) } }
     }
 
-    override fun onSpreadingFactorChange(sf: SpreadingFactor) = settings.updateParameters { it.copy(spreadingFactor = sf) }
+    // con un nodo que informa su preset, el cambio se ignora (el selector además está bloqueado)
+    override fun onPresetChange(preset: ModemPreset) {
+        settings.setPreset(preset)
+    }
+
+    override fun onDistanceChange(text: String) = distance.onTextChange(text)
+
+    override fun onDistanceUnitChange(unit: DistanceUnit) = distance.onUnitChange(unit)
 }

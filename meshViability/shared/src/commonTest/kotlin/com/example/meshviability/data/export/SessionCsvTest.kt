@@ -5,15 +5,18 @@ import com.example.meshviability.domain.entities.Message
 import com.example.meshviability.domain.entities.MessageStatus
 import com.example.meshviability.domain.link.LinkParameters
 import com.example.meshviability.domain.link.LinkThresholds
+import com.example.meshviability.domain.link.ModemPreset
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class SessionCsvTest {
 
-    private fun csv(vararg messages: Message) =
-        SessionCsv.build(messages.toList(), LinkParameters(), LinkThresholds(), acceptUnknownHops = false) { "n$it" }
+    private fun csv(vararg messages: Message, parameters: LinkParameters = LinkParameters(distanceKm = 1.0)) =
+        SessionCsv.build(messages.toList(), parameters, LinkThresholds(), acceptUnknownHops = false) { "n$it" }
             .trimEnd().split("\r\n")
+
+    private fun campos(linea: String) = linea.split(",").zip(SessionCsv.HEADER).associate { (v, k) -> k to v }
 
     private fun recibido(hops: Int?, texto: String = "hola") = Message(
         id = 7, fromNodeId = 2, toNodeId = 1, timeStampMs = 1000, content = texto,
@@ -37,6 +40,26 @@ class SessionCsvTest {
         assertEquals(23.3, f.getValue("perdida_extra_db").toDouble(), 0.1)
         assertEquals("1.0", f["distancia_km"])
         assertEquals("11", f["sf"])
+        assertEquals("LONG_FAST", f["preset"])
+    }
+
+    @Test
+    fun sinDistanciaLaColumnaQuedaVaciaYNoHayPerdidaExtra() {
+        val f = campos(csv(recibido(0), parameters = LinkParameters())[1])
+        assertEquals("", f["distancia_km"])
+        assertEquals("", f["perdida_extra_db"])
+        assertEquals("VALID", f["validez"])
+    }
+
+    // la medición de otro preset queda en el CSV con su preset, marcada y sin evaluar
+    @Test
+    fun medicionDeOtroPresetQuedaMarcada() {
+        val m = recibido(0).copy(signalQuality = LinkQuality(-95f, 4f, 0, preset = ModemPreset.MEDIUM_FAST))
+        val f = campos(csv(m)[1])
+        assertEquals("MEDIUM_FAST", f["preset_medicion"])
+        assertEquals("OTHER_PRESET", f["validez"])
+        assertEquals("", f["margen_peor_db"])
+        assertEquals("LONG_FAST", f["preset"])
     }
 
     @Test
@@ -48,7 +71,7 @@ class SessionCsvTest {
 
     @Test
     fun mensajeDeOtroNodoNoTraeMargenes() {
-        val lineas = SessionCsv.build(listOf(recibido(0)), LinkParameters(), LinkThresholds(), acceptUnknownHops = false, peerNodeNum = 99) { "n$it" }
+        val lineas = SessionCsv.build(listOf(recibido(0)), LinkParameters(distanceKm = 1.0), LinkThresholds(), acceptUnknownHops = false, peerNodeNum = 99) { "n$it" }
             .trimEnd().split("\r\n")
         val f = lineas[1].split(",").zip(SessionCsv.HEADER).associate { (v, k) -> k to v }
         assertEquals("OTHER_NODE", f["validez"])

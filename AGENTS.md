@@ -94,6 +94,11 @@ iOS solo compila en macOS.
   propio (`ackSignal`); `linkSample()` elige cuál. Solo cuenta un paquete **directo**
   (hop_start − hop_limit = 0), no MQTT, y **del nodo B** elegido. Lo demás se descarta con su motivo
   (`MeasurementValidity`).
+- **Radio coherente**: SF y ancho de banda salen siempre de un `ModemPreset` (no se editan sueltos). Con
+  nodo conectado que informa su preset, `LinkSettingsRepository.setPreset` lo rechaza. Cada medición
+  guarda su preset (`LinkQuality.preset`) y las de otro preset se descartan (`OTHER_PRESET`).
+- **Distancia**: `LinkParameters.distanceKm` es null hasta que el usuario la ingresa; sin distancia no hay
+  RSSI esperado, pérdida extra ni margen previsto. Nunca usar un valor por defecto.
 - **Paquetes salientes**: `want_ack = true` y `hop_limit` explícito (config del nodo o 3), como las apps
   oficiales.
 - **Solo el medio activo habla**: `MultiTransport` descarta lo que llega de otros medios; al cambiar de

@@ -165,7 +165,7 @@ private fun hopsLabel(hops: Int?): String = when (hops) {
 private fun Message.toItemWith(snapshot: MessagingSnapshot, me: Int?): MessageItem {
     val sample = linkSample()
     val q = sample?.quality
-    val validity = measurementValidity(snapshot.peerNodeNum, snapshot.acceptUnknownHops)
+    val validity = measurementValidity(snapshot.peerNodeNum, snapshot.acceptUnknownHops, snapshot.parameters.preset)
     val level = q?.takeIf { validity == MeasurementValidity.VALID }?.evaluate(snapshot.parameters, snapshot.thresholds)?.level
     val mine = me != null && fromNodeId == me
     return MessageItem(
@@ -194,6 +194,7 @@ private fun Message.toItemWith(snapshot: MessagingSnapshot, me: Int?): MessageIt
             MeasurementValidity.UNKNOWN_HOPS -> "No válido para medición: el firmware no informa los saltos"
             MeasurementValidity.VIA_MQTT -> "No válido para medición: llegó por MQTT"
             MeasurementValidity.OTHER_NODE -> "No cuenta para la medición: no es el nodo B del enlace"
+            MeasurementValidity.OTHER_PRESET -> "No cuenta para la medición: llegó con otro preset de radio"
         },
     )
 }

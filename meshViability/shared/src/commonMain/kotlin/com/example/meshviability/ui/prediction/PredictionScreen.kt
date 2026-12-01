@@ -26,7 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.meshviability.domain.link.SpreadingFactor
+import com.example.meshviability.ui.components.DistanceField
 import com.example.meshviability.ui.components.LevelBadge
 import com.example.meshviability.ui.components.SectionCard
 import com.example.meshviability.ui.components.StatTile
@@ -43,15 +43,19 @@ fun PredictionContent(state: PredictionUiState, actions: PredictionActions, modi
         modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        ResultHero(state.result)
+        // la distancia arriba de todo: sin ella no hay margen previsto
+        SectionCard(title = "Distancia") {
+            DistanceField(state.distance, actions::onDistanceChange, actions::onDistanceUnitChange)
+        }
+        ResultHero(state.result, state.radioSummary)
         state.result?.let { r ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StatTile("Sensibilidad S", r.sensitivity, Modifier.weight(1f))
-                StatTile("Potencia recibida", r.rxPower, Modifier.weight(1f))
+                StatTile("Potencia recibida", r.rxPower ?: "—", Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StatTile("Ruido N", r.noise, Modifier.weight(1f))
-                StatTile("Pérdida L0", r.pathLoss, Modifier.weight(1f))
+                StatTile("Pérdida L0", r.pathLoss ?: "—", Modifier.weight(1f))
             }
         }
         if (state.budget.isNotEmpty()) BudgetCard(state.budget)
@@ -59,38 +63,42 @@ fun PredictionContent(state: PredictionUiState, actions: PredictionActions, modi
         Text(state.nodeSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         state.sections.forEach { section ->
             SectionCard(title = section.section.title) {
-                if (section.section == LinkSection.RADIO) SpreadingFactorPicker(state, actions)
+                if (section.section == LinkSection.RADIO) PresetPicker(state, actions)
                 section.fields.chunked(2).forEach { pair ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         pair.forEach { FieldInput(it, actions, Modifier.weight(1f)) }
                         if (pair.size == 1) Spacer(Modifier.weight(1f))
                     }
                 }
+                if (section.section == LinkSection.RADIO) NoiseFigureShortcuts(state, actions)
             }
         }
     }
 }
 
 @Composable
-private fun ResultHero(result: PredictionResultUi?) {
+private fun ResultHero(result: PredictionResultUi?, radioSummary: String) {
     val ink = MaterialTheme.colorScheme.onPrimaryContainer
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (result == null) {
                 Text("Predicción en espacio libre", style = MaterialTheme.typography.titleMedium, color = ink)
                 Text(
-                    "Corregí los parámetros marcados para ver el resultado.",
+                    "Corregí los valores marcados en rojo para ver el resultado.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
                 return@Column
             }
             Text(result.marginCaption, style = MaterialTheme.typography.labelLarge, color = ink)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(result.margin, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold, color = ink)
-                LevelBadge(result.level, result.levelLabel)
+            if (result.margin != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(result.margin, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold, color = ink)
+                    LevelBadge(result.level, result.levelLabel.orEmpty())
+                }
             }
             Text("Alcance teórico (margen 0): ${result.maxRange}", style = MaterialTheme.typography.bodyMedium, color = ink)
+            Text(radioSummary, style = MaterialTheme.typography.bodySmall, color = ink)
         }
     }
 }
@@ -116,19 +124,42 @@ private fun BudgetCard(lines: List<BudgetLine>) {
     }
 }
 
+// el preset fija SF y ancho de banda juntos; con un nodo que lo informa queda bloqueado
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SpreadingFactorPicker(state: PredictionUiState, actions: PredictionActions) {
+private fun PresetPicker(state: PredictionUiState, actions: PredictionActions) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(state.spreadingFactorLabel, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Preset de Meshtastic", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SpreadingFactor.entries.forEach { sf ->
+            state.presetOptions.forEach { option ->
                 FilterChip(
-                    selected = sf == state.spreadingFactor,
-                    onClick = { actions.onSpreadingFactorChange(sf) },
-                    label = { Text(sf.name) },
+                    selected = option.selected,
+                    onClick = { actions.onPresetChange(option.preset) },
+                    // bloqueado: se ve cuál usa el nodo, pero no se puede cambiar
+                    enabled = !state.presetLocked || option.selected,
+                    label = { Text(option.label) },
                 )
             }
+        }
+        Text(state.presetDetail, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            state.presetSupportingText,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (state.presetLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun NoiseFigureShortcuts(state: PredictionUiState, actions: PredictionActions) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        state.noiseFigureOptions.forEach { option ->
+            FilterChip(
+                selected = option.selected,
+                onClick = { actions.onFieldChange(LinkField.NOISE_FIGURE, option.text) },
+                label = { Text(option.label) },
+            )
         }
     }
 }

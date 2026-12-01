@@ -18,9 +18,9 @@ import com.example.meshviability.domain.entities.LoraSettings
 import com.example.meshviability.domain.entities.MeshNode
 import com.example.meshviability.domain.entities.Message
 import com.example.meshviability.domain.entities.MessageStatus
+import com.example.meshviability.domain.link.DistanceUnit
 import com.example.meshviability.domain.link.LinkParameters
 import com.example.meshviability.domain.link.ModemPreset
-import com.example.meshviability.domain.link.SpreadingFactor
 import com.example.meshviability.ui.measurement.MeasurementActions
 import com.example.meshviability.ui.measurement.MeasurementContent
 import com.example.meshviability.ui.measurement.MeasurementSnapshot
@@ -89,12 +89,14 @@ private val measurements = listOf(
 
 private val nodeSettings = LoraSettings(
     preset = ModemPreset.LONG_FAST,
-    spreadingFactor = SpreadingFactor.SF11,
-    bandwidthHz = 250_000.0,
+    reportedRadio = "LONG_FAST",
     txPowerDbm = 20,
     frequencyMhz = null,
     region = "US",
 )
+
+// los previews muestran un enlace con la distancia ya cargada
+private val parameters = LinkParameters(distanceKm = 1.0, preset = ModemPreset.LONG_FAST)
 
 private object NoMessagingActions : MessagingActions {
     override fun onDraftChange(text: String) = Unit
@@ -108,12 +110,16 @@ private object NoMessagingActions : MessagingActions {
 
 private object NoPredictionActions : PredictionActions {
     override fun onFieldChange(field: LinkField, text: String) = Unit
-    override fun onSpreadingFactorChange(sf: SpreadingFactor) = Unit
+    override fun onPresetChange(preset: ModemPreset) = Unit
+    override fun onDistanceChange(text: String) = Unit
+    override fun onDistanceUnitChange(unit: DistanceUnit) = Unit
 }
 
 private object NoMeasurementActions : MeasurementActions {
     override fun onThresholdChange(field: ThresholdField, text: String) = Unit
     override fun onAcceptUnknownHopsChange(accept: Boolean) = Unit
+    override fun onDistanceChange(text: String) = Unit
+    override fun onDistanceUnitChange(unit: DistanceUnit) = Unit
     override fun exportCsv(): String = ""
 }
 
@@ -126,10 +132,13 @@ private fun connectedMessaging() = MessagingSnapshot(
 ).toUiState()
 
 private fun prediction(drafts: Map<LinkField, String> = emptyMap()) =
-    PredictionSnapshot(LinkParameters(), drafts, nodeSettings).toUiState()
+    PredictionSnapshot(parameters, drafts, nodeSettings, distanceUnit = DistanceUnit.KILOMETERS).toUiState()
 
 private fun measurement(messages: List<Message> = measurements) =
-    MeasurementSnapshot(messages, nodes, myNodeNum = ME, sessionStartMs = PREVIEW_START_MS).toUiState()
+    MeasurementSnapshot(
+        messages, nodes, myNodeNum = ME, sessionStartMs = PREVIEW_START_MS, parameters = parameters,
+        node = nodeSettings, distanceUnit = DistanceUnit.KILOMETERS,
+    ).toUiState()
 
 @Composable
 private fun PreviewSurface(content: @Composable () -> Unit) {
@@ -175,7 +184,7 @@ private fun PredictionPreview() = PreviewSurface { PredictionContent(prediction(
 @PhonePreviews
 @Composable
 private fun PredictionInvalidPreview() = PreviewSurface {
-    PredictionContent(prediction(mapOf(LinkField.DISTANCE to "abc")), NoPredictionActions)
+    PredictionContent(prediction(mapOf(LinkField.TX_POWER to "40")), NoPredictionActions)
 }
 
 @PhonePreviews

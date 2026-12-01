@@ -42,7 +42,8 @@ class SimulatedNodeTransport(
     private val channel = Channel<ByteArray>(Channel.UNLIMITED)
     override val incoming: Flow<ByteArray> = channel.receiveAsFlow()
 
-    private val link = LinkParameters()
+    // el nodo B simulado está a 1 km
+    private val link = LinkParameters(distanceKm = SIMULATED_DISTANCE_KM)
 
     // respuestas demoradas que todavía no salieron; se cancelan al desconectar
     private val pending = mutableSetOf<Job>()
@@ -148,7 +149,7 @@ class SimulatedNodeTransport(
 
     // RSSI/SNR del balance teórico más una pérdida extra al azar; a veces llega retransmitido
     private fun MeshPacket.overTheAir(): MeshPacket {
-        val expected = link.predict().rxPowerDbm
+        val expected = link.budget.predictedRssiDbm(SIMULATED_DISTANCE_KM)
         val rssi = expected - random.nextDouble(MIN_EXTRA_LOSS_DB, MAX_EXTRA_LOSS_DB)
         // el SNR que informa el SX1262 se satura cerca de +10 dB
         val snr = min(rssi - (link.predict().noiseDbm + link.noiseFigureDb), MAX_SNR_DB) + random.nextDouble(-1.0, 1.0)
@@ -177,5 +178,6 @@ class SimulatedNodeTransport(
         private const val MIN_EXTRA_LOSS_DB = 15.0
         private const val MAX_EXTRA_LOSS_DB = 55.0
         private const val MAX_SNR_DB = 10.0
+        private const val SIMULATED_DISTANCE_KM = 1.0
     }
 }

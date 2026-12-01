@@ -37,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.meshviability.ui.components.DistanceField
 import com.example.meshviability.ui.components.EmptyState
 import com.example.meshviability.ui.components.LevelBadge
 import com.example.meshviability.ui.components.SectionCard
@@ -75,7 +76,8 @@ fun MeasurementContent(state: MeasurementUiState, actions: MeasurementActions, m
             item {
                 EmptyState(
                     title = "Sin mediciones válidas",
-                    body = "Solo cuentan los mensajes recibidos directo del otro nodo (0 saltos). Los retransmitidos se descartan.",
+                    body = "Cuentan los mensajes y ACK que llegan directo del nodo B (0 saltos) con el preset actual. " +
+                        "Los retransmitidos o de otro preset se descartan.",
                 )
             }
         }
@@ -93,6 +95,10 @@ private fun SummaryCard(state: MeasurementUiState, actions: MeasurementActions) 
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        // con qué preset y frecuencia se calcula, y de dónde salen
+        Text(state.radioSummary, style = MaterialTheme.typography.bodySmall)
+        Text(state.presetSource, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        DistanceField(state.distance, actions::onDistanceChange, actions::onDistanceUnitChange)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             SignalBars(state.overallLevel, 44.dp, description = state.overallLevelLabel)
             Column(Modifier.weight(1f)) {
@@ -102,8 +108,9 @@ private fun SummaryCard(state: MeasurementUiState, actions: MeasurementActions) 
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StatTile("Margen promedio", state.averageWorstMargin ?: "—", Modifier.weight(1f), caption = "peor de RSSI y SNR")
-            StatTile("Pérdida extra", state.averageExtraLoss ?: "—", Modifier.weight(1f), caption = "vs. espacio libre a ${state.distance}")
+            StatTile("Pérdida extra", state.averageExtraLoss ?: "—", Modifier.weight(1f), caption = state.extraLossNote)
         }
+        state.warnings.forEach { Warning(it) }
         OutlinedButton(
             onClick = { clipboard.setText(AnnotatedString(actions.exportCsv())) },
             enabled = state.canExport,
@@ -165,7 +172,7 @@ private fun MeasurementCard(row: MeasurementRow) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     LevelBadge(row.level, row.levelLabel)
                     Text(
-                        "${row.fromLabel} · ${row.elapsed}",
+                        "${row.fromLabel} · ${row.presetLabel} · ${row.elapsed}",
                         Modifier.weight(1f),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -177,13 +184,34 @@ private fun MeasurementCard(row: MeasurementRow) {
                     Metric("SNR", row.snr, "margen ${row.snrMargin}", Modifier.weight(1f))
                     Metric("Margen real", row.worstMargin, "el peor de los dos", Modifier.weight(1f))
                 }
-                Text(
-                    "Esperado ${row.expectedRssi} · pérdida extra ${row.extraLoss}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                // la comparación con el espacio libre solo si hay distancia y el resultado tiene sentido físico
+                val comparison = listOfNotNull(
+                    row.expectedRssi?.let { "Esperado $it" },
+                    row.extraLoss?.let { "pérdida extra $it" },
+                ).joinToString(" · ")
+                if (comparison.isNotEmpty()) {
+                    Text(comparison, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                row.comparisonNote?.let { note ->
+                    if (note == BETTER_THAN_FREE_SPACE) Warning(note)
+                    else Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                row.strongSignalNote?.let { Warning(it) }
             }
         }
+    }
+}
+
+// aviso que cambia cómo leer un resultado
+@Composable
+private fun Warning(text: String) {
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.errorContainer) {
+        Text(
+            "⚠ $text",
+            Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+        )
     }
 }
 

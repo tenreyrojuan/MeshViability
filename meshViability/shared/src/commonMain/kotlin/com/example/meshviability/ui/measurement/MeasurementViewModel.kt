@@ -6,23 +6,33 @@ import com.example.meshviability.data.export.SessionCsv
 import com.example.meshviability.data.protocol.MeshState
 import com.example.meshviability.data.repository.LinkSettingsRepository
 import com.example.meshviability.data.repository.MeshRepository
+import com.example.meshviability.domain.entities.LoraSettings
 import com.example.meshviability.domain.entities.MeshNode
 import com.example.meshviability.domain.entities.Message
+import com.example.meshviability.domain.link.DistanceUnit
 import com.example.meshviability.domain.link.LinkEvaluation
 import com.example.meshviability.domain.link.LinkLevel
 import com.example.meshviability.domain.link.LinkParameters
 import com.example.meshviability.domain.link.LinkSample
 import com.example.meshviability.domain.link.LinkThresholds
+import com.example.meshviability.domain.link.MeasurementLimits
 import com.example.meshviability.domain.link.MeasurementValidity
-import com.example.meshviability.domain.link.linkSample
 import com.example.meshviability.domain.link.effectivePeer
 import com.example.meshviability.domain.link.evaluate
+import com.example.meshviability.domain.link.linkSample
 import com.example.meshviability.domain.link.measurementValidity
+import com.example.meshviability.ui.DISTANCE_MISSING_FOR_COMPARISON
+import com.example.meshviability.ui.DistanceEditor
+import com.example.meshviability.ui.DistanceUi
+import com.example.meshviability.ui.distanceUi
 import com.example.meshviability.ui.formatDecimal
+import com.example.meshviability.ui.formatDistance
 import com.example.meshviability.ui.formatElapsed
 import com.example.meshviability.ui.formatInput
 import com.example.meshviability.ui.nodeLabel
 import com.example.meshviability.ui.parseDecimal
+import com.example.meshviability.ui.presetSource
+import com.example.meshviability.ui.radioSummary
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +47,11 @@ enum class ThresholdField(val label: String) {
 
 data class ThresholdFieldUi(val field: ThresholdField, val text: String, val isError: Boolean)
 
+const val BETTER_THAN_FREE_SPACE = "Señal mejor que el espacio libre: revisá la distancia o las ganancias de antena"
+const val STRONG_SIGNAL_NOTE =
+    "Señal muy fuerte (más de −50 dBm): los nodos probablemente están muy cerca y el SNR puede estar " +
+        "saturado, así que el margen por SNR no representa el alcance"
+
 data class MeasurementRow(
     val messageId: Int,
     val fromLabel: String,
@@ -49,8 +64,13 @@ data class MeasurementRow(
     val worstMargin: String,
     val level: LinkLevel,
     val levelLabel: String,
-    val expectedRssi: String,
-    val extraLoss: String,
+    val presetLabel: String,
+    // null sin distancia
+    val expectedRssi: String?,
+    // null sin distancia o si dio negativa: en ese caso comparisonNote dice por qué
+    val extraLoss: String?,
+    val comparisonNote: String?,
+    val strongSignalNote: String?,
 )
 
 // una barra del gráfico: peor margen de una medición, en orden de llegada
@@ -60,12 +80,18 @@ data class MeasurementUiState(
     val rows: List<MeasurementRow> = emptyList(),   // la más reciente primero
     val discarded: Int = 0,
     val peerLabel: String? = null,                  // nodo B del enlace; null si todavía no hay ninguno
-    val distance: String = "",
+    val distance: DistanceUi = DistanceUi("", DistanceUnit.METERS, isError = false, supportingText = DISTANCE_MISSING_FOR_COMPARISON),
+    val radioSummary: String = "",                  // preset y frecuencia con que se calcula
+    val presetSource: String = presetSource(null),
     val averageWorstMargin: String? = null,
+    // null sin distancia, sin mediciones o si dio negativa: extraLossNote dice por qué
     val averageExtraLoss: String? = null,
+    val extraLossNote: String? = DISTANCE_MISSING_FOR_COMPARISON,
     val overallLevel: LinkLevel? = null,
     val overallLevelLabel: String? = null,
     val overallCaption: String = "Todavía no hay mediciones válidas",
+    // avisos que cambian cómo leer los resultados
+    val warnings: List<String> = emptyList(),
     val chart: List<ChartBar> = emptyList(),
     val chartDescription: String = "",
     val solidDb: Double = LinkThresholds().solidDb,
@@ -88,6 +114,8 @@ fun LinkLevel.label(): String = when (this) {
 interface MeasurementActions {
     fun onThresholdChange(field: ThresholdField, text: String)
     fun onAcceptUnknownHopsChange(accept: Boolean)
+    fun onDistanceChange(text: String)
+    fun onDistanceUnitChange(unit: DistanceUnit)
     fun exportCsv(): String
 }
 
@@ -104,28 +132,56 @@ internal data class MeasurementSnapshot(
     val thresholdError: Pair<ThresholdField, String>? = null,
     val exportNotice: String? = null,
     val sessionStartMs: Long = 0L,
+    val node: LoraSettings? = null,
+    val distanceUnit: DistanceUnit = DistanceUnit.METERS,
+    val distanceDraft: String? = null,
 )
 
 private const val CHART_MAX_BARS = 40
 
 internal fun MeasurementSnapshot.toUiState(): MeasurementUiState {
+    val currentPreset = parameters.preset
     // textos recibidos y ACKs del destinatario: los dos llegaron por radio y miden el enlace
-    val received = messages.mapNotNull { m -> m.linkSample()?.let { m to it } }
-    val valid = received.filter { (m, _) -> m.measurementValidity(peerNodeNum, acceptUnknownHops) == MeasurementValidity.VALID }
-    val rows = valid.map { (m, s) -> row(m, s) }
+    val received = messages.mapNotNull { m ->
+        m.linkSample()?.let { s -> Triple(m, s, m.measurementValidity(peerNodeNum, acceptUnknownHops, currentPreset)) }
+    }
+    val valid = received.filter { it.third == MeasurementValidity.VALID }
+    val rows = valid.map { (m, s, _) -> row(m, s) }
 
     val avgWorst = rows.takeIf { it.isNotEmpty() }?.map { it.evaluation.margin.worstDb }?.average()
-    val avgExtra = rows.takeIf { it.isNotEmpty() }?.map { it.evaluation.extraLossDb }?.average()
+    val extraLosses = rows.mapNotNull { it.evaluation.extraLossDb }
+    val avgExtra = extraLosses.takeIf { it.isNotEmpty() }?.average()
+    val avgExtraBad = avgExtra != null && avgExtra < -MeasurementLimits.FREE_SPACE_TOLERANCE_DB
     val overall = avgWorst?.let { thresholds.classify(it) }
     val chart = rows.takeLast(CHART_MAX_BARS).map { ChartBar(it.evaluation.margin.worstDb, it.level) }
+
+    // mediciones de otro preset: no se mezclan, pero se avisa para que no parezca que se perdieron
+    val otherPreset = received.filter { it.third == MeasurementValidity.OTHER_PRESET }
+    val otherPresetNames = otherPreset.mapNotNull { it.second.quality.preset?.label }.distinct().joinToString(", ")
+    val strong = rows.count { it.evaluation.strongSignal }
+    val warnings = listOfNotNull(
+        otherPreset.takeIf { it.isNotEmpty() }?.let {
+            "Hay ${count(it.size, "medición", "mediciones")} con otro preset ($otherPresetNames). No se mezclan con las " +
+                "de ${currentPreset.label} porque la sensibilidad es otra; siguen en el CSV."
+        },
+        BETTER_THAN_FREE_SPACE.takeIf { avgExtraBad },
+        if (strong > 0) "${count(strong, "medición", "mediciones")}: $STRONG_SIGNAL_NOTE. Alejá los nodos para medir el enlace." else null,
+    )
 
     return MeasurementUiState(
         rows = rows.asReversed(),
         discarded = received.size - valid.size,
         peerLabel = peerNodeNum?.let { nodeLabel(it, nodes, myNodeNum) },
-        distance ="${formatInput(parameters.distanceKm)}\u00A0km",
+        distance = distanceUi(parameters.distanceKm, distanceUnit, distanceDraft, DISTANCE_MISSING_FOR_COMPARISON),
+        radioSummary = radioSummary(parameters, node),
+        presetSource = presetSource(node),
         averageWorstMargin = avgWorst?.let { "${formatDecimal(it)} dB" },
-        averageExtraLoss = avgExtra?.let { "${formatDecimal(it)} dB" },
+        averageExtraLoss = avgExtra?.takeIf { !avgExtraBad }?.let { "${formatDecimal(it)} dB" },
+        extraLossNote = when {
+            parameters.distanceKm == null -> DISTANCE_MISSING_FOR_COMPARISON
+            avgExtraBad -> "Revisá la distancia o las antenas"
+            else -> "vs. espacio libre a ${formatDistance(parameters.distanceKm, distanceUnit)}"
+        },
         overallLevel = overall,
         overallLevelLabel = overall?.label(),
         overallCaption = if (avgWorst == null) {
@@ -136,6 +192,7 @@ internal fun MeasurementSnapshot.toUiState(): MeasurementUiState {
             "${count(rows.size, "medición válida", "mediciones válidas")} · " +
                 count(received.size - valid.size, "descartada", "descartadas")
         },
+        warnings = warnings,
         chart = chart,
         chartDescription = if (chart.isEmpty()) "" else
             "Margen de las últimas ${chart.size} mediciones, entre ${formatDecimal(chart.minOf { it.marginDb })} " +
@@ -143,8 +200,8 @@ internal fun MeasurementSnapshot.toUiState(): MeasurementUiState {
         solidDb = thresholds.solidDb,
         acceptableDb = thresholds.acceptableDb,
         // espacio irrompible entre número y unidad
-        criteriaSummary = "Sólido ≥\u00A0${formatInput(thresholds.solidDb)}\u00A0dB · Aceptable ≥\u00A0${formatInput(thresholds.acceptableDb)}\u00A0dB · " +
-            "Frágil ≥\u00A0${formatInput(thresholds.fragileDb)}\u00A0dB",
+        criteriaSummary = "Sólido ≥ ${formatInput(thresholds.solidDb)} dB · Aceptable ≥ ${formatInput(thresholds.acceptableDb)} dB · " +
+            "Frágil ≥ ${formatInput(thresholds.fragileDb)} dB",
         thresholdFields = ThresholdField.entries.map { f ->
             val value = when (f) {
                 ThresholdField.SOLID -> thresholds.solidDb
@@ -165,6 +222,7 @@ private fun count(n: Int, singular: String, plural: String) = "$n ${if (n == 1) 
 private fun MeasurementSnapshot.row(m: Message, s: LinkSample): MeasurementRow {
     val q = s.quality
     val e = q.evaluate(parameters, thresholds)
+    val extra = e.extraLossDb
     return MeasurementRow(
         messageId = m.id,
         fromLabel = nodeLabel(s.nodeNum, nodes, myNodeNum) + if (s.fromAck) " (ACK)" else "",
@@ -177,8 +235,15 @@ private fun MeasurementSnapshot.row(m: Message, s: LinkSample): MeasurementRow {
         worstMargin = "${formatDecimal(e.margin.worstDb)} dB",
         level = e.level,
         levelLabel = e.level.label(),
-        expectedRssi = "${formatDecimal(e.expectedRssiDbm)} dBm",
-        extraLoss = "${formatDecimal(e.extraLossDb)} dB",
+        presetLabel = (q.preset ?: parameters.preset).label,
+        expectedRssi = e.expectedRssiDbm?.let { "${formatDecimal(it)} dBm" },
+        extraLoss = extra?.takeIf { !e.betterThanFreeSpace }?.let { "${formatDecimal(it)} dB" },
+        comparisonNote = when {
+            extra == null -> DISTANCE_MISSING_FOR_COMPARISON
+            e.betterThanFreeSpace -> BETTER_THAN_FREE_SPACE
+            else -> null
+        },
+        strongSignalNote = STRONG_SIGNAL_NOTE.takeIf { e.strongSignal },
     )
 }
 
@@ -201,9 +266,18 @@ class MeasurementViewModel(
         val selectedPeer: Int?,
     )
 
+    private data class Editing(
+        val drafts: Map<ThresholdField, String>,
+        val thresholdError: Pair<ThresholdField, String>?,
+        val exportNotice: String?,
+    )
+
+    private data class Radio(val node: LoraSettings?, val distanceUnit: DistanceUnit, val distanceDraft: String?)
+
     private val drafts = MutableStateFlow<Map<ThresholdField, String>>(emptyMap())
     private val thresholdError = MutableStateFlow<Pair<ThresholdField, String>?>(null)
     private val exportNotice = MutableStateFlow<String?>(null)
+    private val distance = DistanceEditor(settings)
 
     private val inputs = combine(repository.messages, repository.remoteNodes, repository.state) { m, n, s ->
         Inputs(m, n, (s as? MeshState.Ready)?.myNodeNum)
@@ -217,8 +291,11 @@ class MeasurementViewModel(
         ::Criteria,
     )
 
+    private val editing = combine(drafts, thresholdError, exportNotice, ::Editing)
+    private val radio = combine(settings.node, settings.distanceUnit, distance.draft, ::Radio)
+
     val uiState: StateFlow<MeasurementUiState> =
-        combine(inputs, criteria, drafts, thresholdError, exportNotice) { inputs, criteria, drafts, error, notice ->
+        combine(inputs, criteria, editing, radio) { inputs, criteria, editing, radio ->
             MeasurementSnapshot(
                 messages = inputs.messages,
                 nodes = inputs.nodes,
@@ -227,10 +304,13 @@ class MeasurementViewModel(
                 parameters = criteria.parameters,
                 thresholds = criteria.thresholds,
                 acceptUnknownHops = criteria.acceptUnknownHops,
-                drafts = drafts,
-                thresholdError = error,
-                exportNotice = notice,
+                drafts = editing.drafts,
+                thresholdError = editing.thresholdError,
+                exportNotice = editing.exportNotice,
                 sessionStartMs = sessionStartMs,
+                node = radio.node,
+                distanceUnit = radio.distanceUnit,
+                distanceDraft = radio.distanceDraft,
             ).toUiState()
         }.stateIn(viewModelScope, SharingStarted.Eagerly, MeasurementUiState())
 
@@ -252,6 +332,10 @@ class MeasurementViewModel(
     }
 
     override fun onAcceptUnknownHopsChange(accept: Boolean) = settings.setAcceptUnknownHops(accept)
+
+    override fun onDistanceChange(text: String) = distance.onTextChange(text)
+
+    override fun onDistanceUnitChange(unit: DistanceUnit) = distance.onUnitChange(unit)
 
     // la sesión completa, para pegarla en una planilla
     override fun exportCsv(): String {

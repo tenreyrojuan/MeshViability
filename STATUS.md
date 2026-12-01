@@ -1,6 +1,7 @@
 # STATUS.md
 
-Estado del proyecto al **01/12/2026**. Rama de trabajo: `dev`. Cómo trabajar en el código: [`AGENTS.md`](AGENTS.md). Qué hace la app y cómo probarla:
+Estado del proyecto al **01/12/2026**. Rama de trabajo: `feature/presets-coherentes` (sale de `dev`).
+Cómo trabajar en el código: [`AGENTS.md`](AGENTS.md). Qué hace la app y cómo probarla:
 [`meshViability/README.md`](meshViability/README.md).
 
 ## Resumen
@@ -8,16 +9,30 @@ Estado del proyecto al **01/12/2026**. Rama de trabajo: `dev`. Cómo trabajar en
 | Área | Estado |
 |---|---|
 | Mensajería (enviar, recibir, ACK/NAK, estados) | Funciona con nodo simulado; con placas, a validar los cambios de esta fecha |
-| Predicción (balance de enlace, alcance) | Completa, verificada con los valores de referencia |
-| Medición (márgenes, semáforo, gráfico, CSV) | Completa; ahora filtra por nodo B |
+| Predicción (balance de enlace, alcance) | Completa, verificada con los valores de referencia; preset en vez de SF/BW sueltos |
+| Medición (márgenes, semáforo, gráfico, CSV) | Completa; filtra por nodo B y por preset, pide la distancia real |
 | Escritorio por USB | Funciona (probado con Heltec V3, firmware 2.7.26) |
 | Android por Bluetooth LE | Implementado; no se compiló en esta fecha (falta SDK en la terminal) |
 | iOS | Solo UI común + nodo simulado; no se compila en Windows |
-| Tests | 135 tests JVM, todos pasan (corridos en ruta ASCII, ver "Problemas conocidos") |
+| Tests | 166 tests JVM, todos pasan (corridos en ruta ASCII, ver "Problemas conocidos"); los de Android no se pudieron correr |
 
 ## Hecho
 
-Cambios del 01/12/2026:
+Valores coherentes con la radio (01/12/2026, rama `feature/presets-coherentes`):
+- **Causa del SF7 con Long Fast**: el mapeo del nodo funcionaba; el selector de SF nunca se bloqueaba y
+  cualquier toque pisaba el SF del nodo (con el ancho de banda del nodo, una combinación inexistente).
+- **Preset** en vez de SF y ancho de banda: tabla verificada con la documentación oficial y el firmware;
+  bloqueado con "Informado por el nodo" si hay nodo conectado; manual (Long Fast por defecto) sin nodo.
+- **Distancia real entre nodos** (m o km) en Predicción y Medición, con validación. Sin distancia no hay
+  margen previsto ni pérdida extra ("Ingresá la distancia para comparar"); antes se usaba 1 km fijo.
+- Advertencias: pérdida extra negativa (más de 3 dB mejor que el espacio libre) y RSSI > −50 dBm (SNR
+  saturado).
+- Cada medición guarda su preset; las de otro preset no se mezclan (`OTHER_PRESET`) y se avisa.
+- Factor de ruido con atajos "Típico (6 dB)" y "Heltec V3 (≈ 9 dB)"; rangos válidos en todos los campos.
+- Se muestra la frecuencia y el preset con que se calcula, y de dónde salen.
+- CSV: columnas `preset_medicion` y `preset`; `distancia_km` vacía si no se ingresó.
+
+Cambios del 01/12/2026 (medición con ACKs, commit `00073ad`):
 - **Medición con ACKs**: el ACK que manda el nodo B al confirmar un mensaje nuestro trae RSSI/SNR/saltos
   y cuenta como medición ("Nodo B (ACK)"; columna `medido_en` en el CSV). Antes solo contaban los textos
   recibidos, y si el otro nodo solo confirmaba, Medición quedaba vacía.
@@ -73,6 +88,6 @@ Cambios del 30/11/2026 (commit `a1653ed`):
 1. Probar con las dos placas los cambios de esta fecha: entrega/fallo con el log abierto, cambio entre
    simulado y placa, medición filtrada por nodo B.
 2. Compilar y probar el APK desde Android Studio (Bluetooth).
-3. Probar con las placas la medición con ACKs (mandar unicast al nodo B y mirar Medición).
+3. Probar con las placas la medición con ACKs y los presets; después unir `feature/presets-coherentes` a `dev`.
 4. Mediciones de campo a distintas distancias y exportar los CSV para el informe.
 5. Opcional: sacar el repo de OneDrive y de la ruta con "ñ"; mover `localUtcOffsetMs` fuera de `ui`.

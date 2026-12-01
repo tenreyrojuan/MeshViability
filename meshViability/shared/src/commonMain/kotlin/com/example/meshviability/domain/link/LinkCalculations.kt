@@ -44,7 +44,8 @@ object FreeSpaceLoss {
 // Parámetros del módem LoRa (segun meshtastic; esto no esta en las unidades)
 // =====================================================================
 
-// SNR mínimo para demodular según el factor de dispersion. Ignoren esto
+// SNR mínimo para demodular según el factor de dispersión ("LoRa demodulator SNR" de las hojas de
+// datos de Semtech SX127x/SX126x): cada SF más gana 2,5 dB. La documentación de Meshtastic no lo publica.
 enum class SpreadingFactor(val value: Int, val requiredSnrDb: Double) {
     SF7(7, -7.5),
     SF8(8, -10.0),
@@ -56,22 +57,31 @@ enum class SpreadingFactor(val value: Int, val requiredSnrDb: Double) {
 
 // Anchos de banda usados por los presets de Meshtastic.
 object LoraBandwidth {
-
     const val KHZ_125_IN_HZ = 125_000.0
-
-    const val KHZ_250_IN_HZ = 250000.0
+    const val KHZ_250_IN_HZ = 250_000.0
+    const val KHZ_500_IN_HZ = 500_000.0
 }
 
-// Presets de Meshtastic. Verificar contra la documentación oficial.
-// De nuevo ignoren esto.
-enum class ModemPreset(val spreadingFactor: SpreadingFactor, val bandwidthHz: Double) {
-    SHORT_FAST(SpreadingFactor.SF7, LoraBandwidth.KHZ_250_IN_HZ),
-    SHORT_SLOW(SpreadingFactor.SF8, LoraBandwidth.KHZ_250_IN_HZ),
-    MEDIUM_FAST(SpreadingFactor.SF9, LoraBandwidth.KHZ_250_IN_HZ),
-    MEDIUM_SLOW(SpreadingFactor.SF10, LoraBandwidth.KHZ_250_IN_HZ),
-    LONG_FAST(SpreadingFactor.SF11, LoraBandwidth.KHZ_250_IN_HZ),
-    LONG_MODERATE(SpreadingFactor.SF11, LoraBandwidth.KHZ_125_IN_HZ),
-    LONG_SLOW(SpreadingFactor.SF12, LoraBandwidth.KHZ_125_IN_HZ);
+// Presets de Meshtastic: cada uno fija SF, ancho de banda y tasa de código juntos, por eso en la app
+// no se eligen por separado. Valores verificados el 01/12/2026 contra la documentación oficial
+// (meshtastic.org/docs/overview/radio-settings) y el firmware (src/mesh/MeshRadio.h,
+// modemPresetToParams); coinciden. LONG_SLOW figura como obsoleto desde el firmware 2.7.
+// No se incluyen los presets de bandas angostas de otras regiones (LITE, NARROW, TINY).
+enum class ModemPreset(
+    val label: String,
+    val spreadingFactor: SpreadingFactor,
+    val bandwidthHz: Double,
+    val codingRate: String,
+) {
+    SHORT_TURBO("Short Turbo", SpreadingFactor.SF7, LoraBandwidth.KHZ_500_IN_HZ, "4/5"),
+    SHORT_FAST("Short Fast", SpreadingFactor.SF7, LoraBandwidth.KHZ_250_IN_HZ, "4/5"),
+    SHORT_SLOW("Short Slow", SpreadingFactor.SF8, LoraBandwidth.KHZ_250_IN_HZ, "4/5"),
+    MEDIUM_FAST("Medium Fast", SpreadingFactor.SF9, LoraBandwidth.KHZ_250_IN_HZ, "4/5"),
+    MEDIUM_SLOW("Medium Slow", SpreadingFactor.SF10, LoraBandwidth.KHZ_250_IN_HZ, "4/5"),
+    LONG_TURBO("Long Turbo", SpreadingFactor.SF11, LoraBandwidth.KHZ_500_IN_HZ, "4/8"),
+    LONG_FAST("Long Fast", SpreadingFactor.SF11, LoraBandwidth.KHZ_250_IN_HZ, "4/5"),
+    LONG_MODERATE("Long Moderate", SpreadingFactor.SF11, LoraBandwidth.KHZ_125_IN_HZ, "4/8"),
+    LONG_SLOW("Long Slow", SpreadingFactor.SF12, LoraBandwidth.KHZ_125_IN_HZ, "4/8");
 
     fun sensitivityDbm(
         noiseFigureDb: Double = DEFAULT_NOISE_FIGURE_DB,
@@ -79,7 +89,14 @@ enum class ModemPreset(val spreadingFactor: SpreadingFactor, val bandwidthHz: Do
     ): Double = Sensitivity.dbm(bandwidthHz, spreadingFactor, noiseFigureDb, temperatureC)
 
     companion object {
-        const val DEFAULT_NOISE_FIGURE_DB = 6.0   // valor típico de los chips SX126x
+        // el que trae el firmware de fábrica en la región US
+        val DEFAULT = LONG_FAST
+        const val DEFAULT_NOISE_FIGURE_DB = 6.0      // valor típico de los chips SX126x
+        const val HELTEC_V3_NOISE_FIGURE_DB = 9.0    // aproximado, según la hoja de datos de la placa
+
+        // el preset con ese SF y ese ancho de banda (cada par es único), si hay alguno
+        fun matching(spreadingFactor: SpreadingFactor, bandwidthHz: Double): ModemPreset? =
+            entries.firstOrNull { it.spreadingFactor == spreadingFactor && it.bandwidthHz == bandwidthHz }
     }
 }
 

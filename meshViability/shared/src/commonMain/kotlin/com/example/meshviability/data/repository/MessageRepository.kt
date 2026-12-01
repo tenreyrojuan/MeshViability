@@ -12,6 +12,7 @@ import com.example.meshviability.domain.entities.LoraSettings
 import com.example.meshviability.domain.entities.MeshNode
 import com.example.meshviability.domain.entities.Message
 import com.example.meshviability.domain.entities.MessageStatus
+import com.example.meshviability.domain.link.ModemPreset
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -21,7 +22,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.launchIn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -42,9 +42,13 @@ class MeshRepository(
 
     val state: StateFlow<MeshState> = client.state
 
-    val loraSettings: StateFlow<LoraSettings?> = client.loraConfig
-        .map { it?.toLoraSettings() }
-        .stateIn(scope, SharingStarted.Eagerly, null)
+    // solo con el nodo conectado: desconectado, la config que quedó ya no manda (se puede editar a mano)
+    val loraSettings: StateFlow<LoraSettings?> = combine(client.loraConfig, client.state) { config, state ->
+        if (state is MeshState.Ready) config?.toLoraSettings() else null
+    }.stateIn(scope, SharingStarted.Eagerly, null)
+
+    // preset de la radio en este momento, para guardarlo con cada medición
+    private fun currentPreset(): ModemPreset? = client.loraConfig.value?.toLoraSettings()?.preset
 
     // los demás nodos, sin el nuestro
     val remoteNodes: StateFlow<List<MeshNode>> = combine(client.nodes, client.state) { nodes, state ->
@@ -93,7 +97,8 @@ class MeshRepository(
 
     private fun handlePacket(packet: MeshPacket) {
         // ¿es un mensaje de texto? → agregarlo a la lista, salvo que ya lo tengamos (mismo id y mismo origen)
-        packet.toMessageOrNull(receivedAt = now())?.let { msg ->
+        packet.toMessageOrNull(receivedAt = now())?.let { recibido ->
+            val msg = recibido.copy(signalQuality = recibido.signalQuality?.copy(preset = currentPreset()))
             var agregado = false
             _messages.update { list ->
                 // update puede reintentar la lambda: por eso el flag se recalcula en cada intento
@@ -129,7 +134,7 @@ class MeshRepository(
     // el ACK que manda el destinatario cruzó el enlace B → A: su RSSI/SNR es una medición más.
     // solo el primero (los repetidos no suman) y solo del destinatario de un unicast.
     private fun guardarSenalDelAck(update: DeliveryUpdate) {
-        val signal = update.signal ?: return
+        val signal = update.signal?.copy(preset = currentPreset()) ?: return
         if (update.status != MessageStatus.DELIVERED) return
         var guardada = false
         _messages.update { list ->
