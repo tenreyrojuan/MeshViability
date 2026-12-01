@@ -61,7 +61,9 @@ fun MeshPacket.toDeliveryUpdateOrNull(): DeliveryUpdate? {
     }
     val error = routing.error_reason ?: return null
 
-    return DeliveryUpdate(messageId = requestId, status = error.toMessageStatus(), fromNodeId = from)
+    // la confirmación generada por nuestro propio nodo no pasó por la radio: rx_rssi = 0 y rx_snr = 0
+    val signal = toLinkQualityOrNull()?.takeIf { rx_rssi != 0 || rx_snr != 0f }
+    return DeliveryUpdate(messageId = requestId, status = error.toMessageStatus(), fromNodeId = from, signal = signal)
 }
 
 // todo error es fallido: un ACK tardío del destinatario lo puede corregir después a entregado

@@ -1,7 +1,6 @@
 # STATUS.md
 
-Estado del proyecto al **30/11/2026**. Rama de trabajo: `dev` (los cambios de esta fecha todavía no están
-commiteados). Cómo trabajar en el código: [`AGENTS.md`](AGENTS.md). Qué hace la app y cómo probarla:
+Estado del proyecto al **01/12/2026**. Rama de trabajo: `dev`. Cómo trabajar en el código: [`AGENTS.md`](AGENTS.md). Qué hace la app y cómo probarla:
 [`meshViability/README.md`](meshViability/README.md).
 
 ## Resumen
@@ -14,18 +13,25 @@ commiteados). Cómo trabajar en el código: [`AGENTS.md`](AGENTS.md). Qué hace 
 | Escritorio por USB | Funciona (probado con Heltec V3, firmware 2.7.26) |
 | Android por Bluetooth LE | Implementado; no se compiló en esta fecha (falta SDK en la terminal) |
 | iOS | Solo UI común + nodo simulado; no se compila en Windows |
-| Tests | 132 tests JVM, todos pasan (corridos en ruta ASCII, ver "Problemas conocidos") |
+| Tests | 135 tests JVM, todos pasan (corridos en ruta ASCII, ver "Problemas conocidos") |
 
 ## Hecho
 
-Hasta el último commit (`ae7bde8`):
+Cambios del 01/12/2026:
+- **Medición con ACKs**: el ACK que manda el nodo B al confirmar un mensaje nuestro trae RSSI/SNR/saltos
+  y cuenta como medición ("Nodo B (ACK)"; columna `medido_en` en el CSV). Antes solo contaban los textos
+  recibidos, y si el otro nodo solo confirmaba, Medición quedaba vacía.
+- Medición dice cuántos paquetes se descartaron aunque no haya ninguno válido.
+- El log de RX muestra RSSI/SNR/saltos también en los ACK.
+
+Hasta el commit `ae7bde8`:
 - Protocolo Meshtastic sobre USB serie (escritorio) y Bluetooth LE (Android), con nodo simulado.
 - Handshake, lista de nodos, config LoRa leída del nodo (SF, BW, potencia, frecuencia).
 - Envío unicast/broadcast, recepción con RSSI/SNR/saltos y validez de cada medición.
 - Cálculos del enlace (ruido, sensibilidad, L0, Prx, margen, alcance) y semáforo de cuatro niveles.
 - Pantallas de Mensajería, Predicción y Medición, previews y exportación a CSV.
 
-Cambios del 30/11/2026 (sin commitear):
+Cambios del 30/11/2026 (commit `a1653ed`):
 - **Mensajería**: Enter envía y Shift+Enter hace salto de línea; la burbuja muestra la hora de reloj
   (HH:mm) en vez del tiempo de sesión; no se borra lo escrito mientras se envía; no hay doble envío.
 - **Estados de entrega**: solo Pendiente → Entregado / Fallido. Timeout de la app de 60 s; un ACK tardío
@@ -67,6 +73,6 @@ Cambios del 30/11/2026 (sin commitear):
 1. Probar con las dos placas los cambios de esta fecha: entrega/fallo con el log abierto, cambio entre
    simulado y placa, medición filtrada por nodo B.
 2. Compilar y probar el APK desde Android Studio (Bluetooth).
-3. Revisar y commitear los cambios en `dev` (incluye los borrados en *stage*).
+3. Probar con las placas la medición con ACKs (mandar unicast al nodo B y mirar Medición).
 4. Mediciones de campo a distintas distancias y exportar los CSV para el informe.
 5. Opcional: sacar el repo de OneDrive y de la ruta con "ñ"; mover `localUtcOffsetMs` fuera de `ui`.

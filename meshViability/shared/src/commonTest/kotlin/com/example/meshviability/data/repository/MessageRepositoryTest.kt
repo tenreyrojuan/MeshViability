@@ -418,6 +418,32 @@ class MeshRepositoryTest {
     }
 
     @Test
+    fun elAckDelDestinatarioGuardaSuSenal() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola B", to = 0x5678)
+        val id = repo.messages.value.single().id
+        // primero el de nuestro nodo (no pasó por la radio), después el de B por radio
+        fake.push(confirmacion(requestId = id, from = 0x1234))
+        runCurrent()
+        assertNull(repo.messages.value.single().ackSignal)
+
+        val ackDeB = confirmacion(requestId = id, from = 0x5678)
+        fake.push(ackDeB.copy(packet = ackDeB.packet!!.copy(rx_rssi = -90, rx_snr = 5.5f, hop_start = 2, hop_limit = 2)))
+        runCurrent()
+
+        val signal = repo.messages.value.single().ackSignal!!
+        assertEquals(-90f, signal.rssiDbm)
+        assertEquals(5.5f, signal.snrDb)
+        assertEquals(0, signal.hops)
+        // un mensaje propio no tiene señal propia: solo la del ACK
+        assertNull(repo.messages.value.single().signalQuality)
+    }
+
+    @Test
     fun unicastFallaAunqueElErrorLoInformeNuestroNodo() = runTest {
         val fake = FakeTransport()
         val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })

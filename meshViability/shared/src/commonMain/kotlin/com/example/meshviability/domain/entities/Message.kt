@@ -24,12 +24,16 @@ data class Message (
     val timeStampMs: Long,
     val content : String,
     val status: MessageStatus,
-    val signalQuality : LinkQuality?
+    val signalQuality : LinkQuality?,
+    // en un mensaje propio: señal con la que llegó el ACK del destinatario (también mide el enlace)
+    val ackSignal: LinkQuality? = null,
 )
 
-// confirmación de entrega de un mensaje enviado; fromNodeId = quién la generó
+// confirmación de entrega de un mensaje enviado; fromNodeId = quién la generó.
+// signal: cómo llegó la confirmación por radio (null si no vino por radio)
 data class DeliveryUpdate(
     val messageId: Int,
     val status: MessageStatus,
     val fromNodeId: Int,
+    val signal: LinkQuality? = null,
 )

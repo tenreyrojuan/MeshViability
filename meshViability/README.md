@@ -48,6 +48,11 @@ retransmitido, RSSI y SNR son del último salto: se muestra como "no válido par
 anterior a 2.3 los saltos no se conocen (hop_start = 0) y esos paquetes no cuentan, salvo que se active la
 opción en Medición.
 
+Se mide con dos tipos de paquete que cruzan el enlace por radio: los **mensajes de texto que llegan** del
+nodo B y los **ACK que manda el nodo B** al confirmar un mensaje nuestro (aparecen como "Nodo B (ACK)" y,
+en la burbuja del mensaje enviado, como "ACK: RSSI …"). Así se puede medir aunque del otro lado nadie
+conteste: alcanza con enviarle mensajes directos (unicast) al nodo B. En broadcast no hay ACK del nodo B.
+
 Además, solo cuentan los paquetes **del nodo B**: el destino elegido en Mensajería (o el primer nodo
 conocido si no se eligió ninguno). Un paquete de cualquier otro nodo de la malla mide otro enlace, a otra
 distancia, y se descarta como "no es el nodo B del enlace". Medición muestra con qué nodo se está midiendo.
@@ -65,8 +70,8 @@ pantalla (20 dBm y 915 MHz por defecto). Con US / Long Fast el firmware usa por 
 ### Sin hardware (nodo simulado)
 
 En Android o escritorio: **Mensajería → Buscar nodos → "Nodo simulado (sin hardware)"**. El simulado se
-comporta como un nodo A con un nodo B a 1 km: confirma los mensajes y contesta con un eco cuyo RSSI/SNR
-sale del balance teórico más una pérdida extra al azar; ~20 % de las respuestas llegan retransmitidas (no
+comporta como un nodo A con un nodo B a 1 km: confirma los mensajes y contesta con un eco; el ACK de B y el
+eco traen un RSSI/SNR que sale del balance teórico más una pérdida extra al azar; ~20 % de las respuestas llegan retransmitidas (no
 válidas). ~10 % de los mensajes se pierden ("Fallido") y otro ~10 % llega pero su ACK se demora:
 primero se ve "Fallido" y, al llegar el ACK de B, "Entregado". Al pasar del nodo simulado a una placa real,
 el historial de mensajes del otro nodo se borra.
@@ -99,7 +104,8 @@ Prueba:
    Fallido si el nodo agota los reintentos o pasan 60 s sin ACK (timeout de la app). Un ACK que llega tarde
    lo corrige a Entregado.
 4. Desde la notebook enviar al nodo A: en el teléfono aparece cada mensaje con RSSI/SNR y, en Medición, el
-   semáforo. Cargar en Predicción la distancia real entre los nodos para que la comparación tenga sentido.
+   semáforo. En la notebook, Medición se llena con los ACK del nodo A (con un solo equipo con la app
+   alcanza: el otro nodo solo tiene que estar encendido). Cargar en Predicción la distancia real entre los nodos para que la comparación tenga sentido.
 
 Errores que la app informa: Bluetooth apagado o sin permiso, nodo que no responde o que no es Meshtastic,
 puerto USB que no abre (cable, permisos) o que se desconecta, paquetes que no se pueden decodificar

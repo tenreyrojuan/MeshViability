@@ -21,9 +21,20 @@ fun LinkQuality.validity(acceptUnknownHops: Boolean = false): MeasurementValidit
     else -> MeasurementValidity.VALID
 }
 
-// validez de un mensaje recibido como medición del enlace con peerNodeNum (null = no se filtra por nodo)
+// una medición del enlace: la señal con la que llegó un paquete del nodo nodeNum
+data class LinkSample(val nodeNum: Int, val quality: LinkQuality, val fromAck: Boolean)
+
+// lo que un mensaje aporta a la medición: un texto recibido mide con su propia señal; uno propio,
+// con la del ACK del destinatario (así se mide aunque el otro nodo solo confirme y no conteste)
+fun Message.linkSample(): LinkSample? =
+    signalQuality?.let { LinkSample(fromNodeId, it, fromAck = false) }
+        ?: ackSignal?.let { LinkSample(toNodeId, it, fromAck = true) }
+
+// validez de un mensaje como medición del enlace con peerNodeNum (null = no se filtra por nodo)
 fun Message.measurementValidity(peerNodeNum: Int?, acceptUnknownHops: Boolean = false): MeasurementValidity? =
-    signalQuality?.let { q -> if (peerNodeNum != null && fromNodeId != peerNodeNum) MeasurementValidity.OTHER_NODE else q.validity(acceptUnknownHops) }
+    linkSample()?.let { s ->
+        if (peerNodeNum != null && s.nodeNum != peerNodeNum) MeasurementValidity.OTHER_NODE else s.quality.validity(acceptUnknownHops)
+    }
 
 // el nodo B: el que eligió el usuario si sigue en la lista, si no el primero conocido
 fun effectivePeer(selected: Int?, remoteNodeNums: List<Int>): Int? = selected?.takeIf { it in remoteNodeNums } ?: remoteNodeNums.firstOrNull()

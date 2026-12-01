@@ -219,7 +219,8 @@ class MeshProtocolClient(
                 } catch (e: Exception) {
                     "routing ilegible"
                 }
-                "$cabecera ROUTING_APP (confirma id ${data.request_id}): $motivo"
+                "$cabecera ROUTING_APP (confirma id ${data.request_id}): $motivo " +
+                    "rssi ${packet.rx_rssi} snr ${packet.rx_snr} saltos ${packet.hop_start}/${packet.hop_limit}"
             }
             else -> "$cabecera ${data.portnum}"
         }

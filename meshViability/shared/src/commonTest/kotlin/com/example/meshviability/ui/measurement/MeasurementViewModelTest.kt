@@ -84,6 +84,30 @@ class MeasurementViewModelTest {
         assertEquals("Nodo B", vm.uiState.value.peerLabel)
     }
 
+    // el otro nodo solo confirma y no contesta: su ACK igual mide el enlace
+    @Test
+    fun elAckDelNodoBCuentaComoMedicion() = runTest {
+        val (session, vm) = connected()
+        session.repository.sendText("hola B", to = 0x5678)
+        val id = session.repository.messages.value.single().id
+        session.pushAck(id, rssi = -95, snr = 4f)
+        runCurrent()
+
+        val row = vm.uiState.value.rows.single()
+        assertEquals("Nodo B (ACK)", row.fromLabel)
+        assertEquals("21,5 dB", row.worstMargin)
+        assertEquals(0, vm.uiState.value.discarded)
+    }
+
+    @Test
+    fun sinMedicionesValidasDiceCuantasSeDescartaron() = runTest {
+        val (session, vm) = connected()
+        session.pushText("repetido", hopStart = 3, hopLimit = 1)
+        runCurrent()
+
+        assertEquals("Todavía no hay mediciones válidas · 1 descartada", vm.uiState.value.overallCaption)
+    }
+
     @Test
     fun elUmbralDeSolidoEsConfigurable() = runTest {
         val (session, vm) = connected()

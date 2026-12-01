@@ -90,8 +90,10 @@ iOS solo compila en macOS.
     pisa un `DELIVERED`. Ver `MeshRepository.appliesTo` y sus tests.
 - **El mensaje se registra como `PENDING` antes de transmitirlo**, para que una confirmación que llega
   durante el envío no se pierda.
-- **Medición**: solo cuenta un paquete **directo** (hop_start − hop_limit = 0), no MQTT, y **del nodo B**
-  elegido. Lo demás se descarta con su motivo (`MeasurementValidity`).
+- **Medición**: miden los textos recibidos (`signalQuality`) y los ACK del destinatario de un mensaje
+  propio (`ackSignal`); `linkSample()` elige cuál. Solo cuenta un paquete **directo**
+  (hop_start − hop_limit = 0), no MQTT, y **del nodo B** elegido. Lo demás se descarta con su motivo
+  (`MeasurementValidity`).
 - **Paquetes salientes**: `want_ack = true` y `hop_limit` explícito (config del nodo o 3), como las apps
   oficiales.
 - **Solo el medio activo habla**: `MultiTransport` descarta lo que llega de otros medios; al cambiar de

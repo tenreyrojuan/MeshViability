@@ -111,6 +111,7 @@ class MeshRepository(
         packet.toDeliveryUpdateOrNull()?.let { update ->
             val tipo = if (update.status == MessageStatus.DELIVERED) "ACK de" else "NAK de"
             val aplicada = setStatus(update.status, "$tipo ${nodeHex(update.fromNodeId)}") { update.appliesTo(it) }
+            guardarSenalDelAck(update)
             if (!aplicada) {
                 val original = _messages.value.firstOrNull { it.id == update.messageId }
                 val porque = when {
@@ -122,6 +123,30 @@ class MeshRepository(
                 }
                 MeshLog.log("MENSAJE", "confirmación de ${nodeHex(update.fromNodeId)} para id ${update.messageId} ignorada ($porque)")
             }
+        }
+    }
+
+    // el ACK que manda el destinatario cruzó el enlace B → A: su RSSI/SNR es una medición más.
+    // solo el primero (los repetidos no suman) y solo del destinatario de un unicast.
+    private fun guardarSenalDelAck(update: DeliveryUpdate) {
+        val signal = update.signal ?: return
+        if (update.status != MessageStatus.DELIVERED) return
+        var guardada = false
+        _messages.update { list ->
+            guardada = false
+            list.map { msg ->
+                if (msg.id == update.messageId && msg.ackSignal == null &&
+                    msg.toNodeId != MeshProtocolClient.BROADCAST && msg.toNodeId == update.fromNodeId
+                ) {
+                    guardada = true
+                    msg.copy(ackSignal = signal)
+                } else {
+                    msg
+                }
+            }
+        }
+        if (guardada) {
+            MeshLog.log("MENSAJE", "id ${update.messageId}: señal del ACK rssi ${signal.rssiDbm} snr ${signal.snrDb} saltos ${signal.hops ?: "?"}")
         }
     }
 

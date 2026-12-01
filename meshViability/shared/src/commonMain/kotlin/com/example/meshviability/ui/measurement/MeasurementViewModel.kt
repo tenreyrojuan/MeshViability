@@ -6,14 +6,15 @@ import com.example.meshviability.data.export.SessionCsv
 import com.example.meshviability.data.protocol.MeshState
 import com.example.meshviability.data.repository.LinkSettingsRepository
 import com.example.meshviability.data.repository.MeshRepository
-import com.example.meshviability.domain.entities.LinkQuality
 import com.example.meshviability.domain.entities.MeshNode
 import com.example.meshviability.domain.entities.Message
 import com.example.meshviability.domain.link.LinkEvaluation
 import com.example.meshviability.domain.link.LinkLevel
 import com.example.meshviability.domain.link.LinkParameters
+import com.example.meshviability.domain.link.LinkSample
 import com.example.meshviability.domain.link.LinkThresholds
 import com.example.meshviability.domain.link.MeasurementValidity
+import com.example.meshviability.domain.link.linkSample
 import com.example.meshviability.domain.link.effectivePeer
 import com.example.meshviability.domain.link.evaluate
 import com.example.meshviability.domain.link.measurementValidity
@@ -108,9 +109,10 @@ internal data class MeasurementSnapshot(
 private const val CHART_MAX_BARS = 40
 
 internal fun MeasurementSnapshot.toUiState(): MeasurementUiState {
-    val received = messages.mapNotNull { m -> m.signalQuality?.let { m to it } }
+    // textos recibidos y ACKs del destinatario: los dos llegaron por radio y miden el enlace
+    val received = messages.mapNotNull { m -> m.linkSample()?.let { m to it } }
     val valid = received.filter { (m, _) -> m.measurementValidity(peerNodeNum, acceptUnknownHops) == MeasurementValidity.VALID }
-    val rows = valid.map { (m, q) -> row(m, q) }
+    val rows = valid.map { (m, s) -> row(m, s) }
 
     val avgWorst = rows.takeIf { it.isNotEmpty() }?.map { it.evaluation.margin.worstDb }?.average()
     val avgExtra = rows.takeIf { it.isNotEmpty() }?.map { it.evaluation.extraLossDb }?.average()
@@ -127,7 +129,9 @@ internal fun MeasurementSnapshot.toUiState(): MeasurementUiState {
         overallLevel = overall,
         overallLevelLabel = overall?.label(),
         overallCaption = if (avgWorst == null) {
-            "Todavía no hay mediciones válidas"
+            // si hubo paquetes pero se descartaron, decirlo: si no, parece que no llegó nada
+            if (received.isEmpty()) "Todavía no hay mediciones válidas"
+            else "Todavía no hay mediciones válidas · " + count(received.size, "descartada", "descartadas")
         } else {
             "${count(rows.size, "medición válida", "mediciones válidas")} · " +
                 count(received.size - valid.size, "descartada", "descartadas")
@@ -158,11 +162,12 @@ internal fun MeasurementSnapshot.toUiState(): MeasurementUiState {
 
 private fun count(n: Int, singular: String, plural: String) = "$n ${if (n == 1) singular else plural}"
 
-private fun MeasurementSnapshot.row(m: Message, q: LinkQuality): MeasurementRow {
+private fun MeasurementSnapshot.row(m: Message, s: LinkSample): MeasurementRow {
+    val q = s.quality
     val e = q.evaluate(parameters, thresholds)
     return MeasurementRow(
         messageId = m.id,
-        fromLabel = nodeLabel(m.fromNodeId, nodes, myNodeNum),
+        fromLabel = nodeLabel(s.nodeNum, nodes, myNodeNum) + if (s.fromAck) " (ACK)" else "",
         elapsed = formatElapsed(sessionStartMs, m.timeStampMs),
         evaluation = e,
         rssi = "${formatDecimal(q.rssiDbm.toDouble(), 0)} dBm",

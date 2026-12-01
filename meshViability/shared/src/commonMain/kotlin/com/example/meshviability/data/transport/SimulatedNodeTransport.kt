@@ -121,36 +121,43 @@ class SimulatedNodeTransport(
         }
     }
 
-    // ACK (error NONE) o NAK de un paquete enviado
-    private fun routing(requestId: Int, from: Int, error: Routing.Error) = FromRadio(
-        packet = MeshPacket(
+    // ACK (error NONE) o NAK de un paquete enviado. El de B llega por radio y trae su señal;
+    // el NAK lo genera nuestro propio nodo A, sin pasar por la radio.
+    private fun routing(requestId: Int, from: Int, error: Routing.Error): FromRadio {
+        val base = MeshPacket(
             from = from,
             to = NODE_A,
+            id = random.nextInt(1, Int.MAX_VALUE),
             decoded = Data(
                 portnum = PortNum.ROUTING_APP,
                 request_id = requestId,
                 payload = Routing(error_reason = error).encodeByteString(),
             ),
-        ),
+        )
+        return FromRadio(packet = if (from == NODE_B) base.overTheAir() else base)
+    }
+
+    private fun reply(text: String) = FromRadio(
+        packet = MeshPacket(
+            from = NODE_B,
+            to = NODE_A,
+            id = random.nextInt(1, Int.MAX_VALUE),
+            decoded = Data(portnum = PortNum.TEXT_MESSAGE_APP, payload = text.encodeUtf8()),
+        ).overTheAir(),
     )
 
-    private fun reply(text: String): FromRadio {
+    // RSSI/SNR del balance teórico más una pérdida extra al azar; a veces llega retransmitido
+    private fun MeshPacket.overTheAir(): MeshPacket {
         val expected = link.predict().rxPowerDbm
         val rssi = expected - random.nextDouble(MIN_EXTRA_LOSS_DB, MAX_EXTRA_LOSS_DB)
         // el SNR que informa el SX1262 se satura cerca de +10 dB
         val snr = min(rssi - (link.predict().noiseDbm + link.noiseFigureDb), MAX_SNR_DB) + random.nextDouble(-1.0, 1.0)
         val relayed = random.nextDouble() < RELAY_PROBABILITY
-        return FromRadio(
-            packet = MeshPacket(
-                from = NODE_B,
-                to = NODE_A,
-                id = random.nextInt(1, Int.MAX_VALUE),
-                rx_rssi = rssi.toInt(),
-                rx_snr = snr.toFloat(),
-                hop_start = HOP_START,
-                hop_limit = if (relayed) HOP_START - 1 else HOP_START,
-                decoded = Data(portnum = PortNum.TEXT_MESSAGE_APP, payload = text.encodeUtf8()),
-            ),
+        return copy(
+            rx_rssi = rssi.toInt(),
+            rx_snr = snr.toFloat(),
+            hop_start = HOP_START,
+            hop_limit = if (relayed) HOP_START - 1 else HOP_START,
         )
     }
 

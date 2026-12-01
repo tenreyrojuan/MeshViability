@@ -16,6 +16,7 @@ import com.example.meshviability.domain.link.LinkParameters
 import com.example.meshviability.domain.link.LinkThresholds
 import com.example.meshviability.domain.link.MeasurementValidity
 import com.example.meshviability.domain.link.effectivePeer
+import com.example.meshviability.domain.link.linkSample
 import com.example.meshviability.domain.link.evaluate
 import com.example.meshviability.domain.link.measurementValidity
 import com.example.meshviability.ui.formatClockTime
@@ -162,7 +163,8 @@ private fun hopsLabel(hops: Int?): String = when (hops) {
 }
 
 private fun Message.toItemWith(snapshot: MessagingSnapshot, me: Int?): MessageItem {
-    val q = signalQuality
+    val sample = linkSample()
+    val q = sample?.quality
     val validity = measurementValidity(snapshot.peerNodeNum, snapshot.acceptUnknownHops)
     val level = q?.takeIf { validity == MeasurementValidity.VALID }?.evaluate(snapshot.parameters, snapshot.thresholds)?.level
     val mine = me != null && fromNodeId == me
@@ -180,6 +182,7 @@ private fun Message.toItemWith(snapshot: MessagingSnapshot, me: Int?): MessageIt
             MessageStatus.FAILED -> "Fallido"
         },
         signal = q?.let {
+            (if (sample?.fromAck == true) "ACK: " else "") +
             "RSSI ${formatDecimal(it.rssiDbm.toDouble(), 0)} dBm · SNR ${formatDecimal(it.snrDb.toDouble())} dB · ${hopsLabel(it.hops)}"
         },
         level = level,
