@@ -77,7 +77,7 @@ fun MeasurementContent(state: MeasurementUiState, actions: MeasurementActions, m
                 EmptyState(
                     title = "Sin mediciones válidas",
                     body = "Cuentan los mensajes y ACK que llegan directo del nodo B (0 saltos) con el preset actual. " +
-                        "Los retransmitidos o de otro preset se descartan.",
+                        "Los retransmitidos, los de otro preset y los de una radio que la app no conoce se descartan.",
                 )
             }
         }
@@ -125,13 +125,18 @@ private fun SummaryCard(state: MeasurementUiState, actions: MeasurementActions) 
 @Composable
 private fun CriteriaCard(state: MeasurementUiState, actions: MeasurementActions) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val open = expanded || state.thresholdError != null
     SectionCard(
         title = "Criterios del semáforo",
-        action = { TextButton(onClick = { expanded = !open }) { Text(if (open) "Listo" else "Editar") } },
+        // con un umbral inválido no se puede cerrar: el panel queda abierto hasta corregirlo
+        action = {
+            TextButton(
+                onClick = { expanded = !expanded },
+                enabled = !expanded || state.thresholdError == null,
+            ) { Text(if (expanded) "Listo" else "Editar") }
+        },
     ) {
         Text(state.criteriaSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        AnimatedVisibility(open) {
+        AnimatedVisibility(expanded) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     state.thresholdFields.forEach { f ->
@@ -149,6 +154,11 @@ private fun CriteriaCard(state: MeasurementUiState, actions: MeasurementActions)
                 }
                 state.thresholdError?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Corregilo para poder cerrar",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(

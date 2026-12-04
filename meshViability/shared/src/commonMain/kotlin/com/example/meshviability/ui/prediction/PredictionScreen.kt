@@ -47,7 +47,7 @@ fun PredictionContent(state: PredictionUiState, actions: PredictionActions, modi
         SectionCard(title = "Distancia") {
             DistanceField(state.distance, actions::onDistanceChange, actions::onDistanceUnitChange)
         }
-        ResultHero(state.result, state.radioSummary)
+        ResultHero(state.result, state.radioSummary, state.unsupportedRadio)
         state.result?.let { r ->
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 StatTile("Sensibilidad S", r.sensitivity, Modifier.weight(1f))
@@ -77,11 +77,19 @@ fun PredictionContent(state: PredictionUiState, actions: PredictionActions, modi
 }
 
 @Composable
-private fun ResultHero(result: PredictionResultUi?, radioSummary: String) {
+private fun ResultHero(result: PredictionResultUi?, radioSummary: String, unsupportedRadio: String?) {
     val ink = MaterialTheme.colorScheme.onPrimaryContainer
     Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (result == null) {
+            if (unsupportedRadio != null) {
+                Text("Predicción no disponible", style = MaterialTheme.typography.titleMedium, color = ink)
+                Text(
+                    "El nodo usa $unsupportedRadio, una radio que la app no soporta. Cambiá la radio del nodo a un preset conocido.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+                return@Column
+            } else if (result == null) {
                 Text("Predicción en espacio libre", style = MaterialTheme.typography.titleMedium, color = ink)
                 Text(
                     "Corregí los valores marcados en rojo para ver el resultado.",
@@ -145,7 +153,11 @@ private fun PresetPicker(state: PredictionUiState, actions: PredictionActions) {
         Text(
             state.presetSupportingText,
             style = MaterialTheme.typography.bodySmall,
-            color = if (state.presetLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = when {
+                state.unsupportedRadio != null -> MaterialTheme.colorScheme.error
+                state.presetLocked -> MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
         )
     }
 }

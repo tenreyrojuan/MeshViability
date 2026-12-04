@@ -2,7 +2,10 @@ package com.example.meshviability.data.mapper
 
 import com.example.meshviability.domain.entities.LoraSettings
 import com.example.meshviability.domain.link.ModemPreset
+import com.example.meshviability.domain.link.RadioRegion
 import com.example.meshviability.domain.link.SpreadingFactor
+import com.example.meshviability.domain.link.estimateFrequency
+import com.example.meshviability.domain.link.estimateTxPower
 import org.meshtastic.proto.Config
 
 private const val HZ_PER_KHZ = 1000.0
@@ -23,12 +26,26 @@ fun Config.LoRaConfig.toLoraSettings(): LoraSettings {
         reported = "manual: SF$spread_factor, ${if (bandwidth == 31) "31,25" else bandwidth} kHz"
     }
 
+    // la región y el ancho de banda real son lo que necesita el firmware para calcular la frecuencia
+    val radioRegion = RadioRegion.entries.firstOrNull { it.name == region.name }
+    val bandwidthHz = if (use_preset) preset?.bandwidthHz else manualBandwidthHz()
+    val tx = estimateTxPower(radioRegion, tx_power)
+    val freq = estimateFrequency(
+        region = radioRegion,
+        bandwidthHz = bandwidthHz,
+        channelNum = channel_num,
+        overrideMhz = override_frequency.takeIf { it != 0f }?.toDouble(),
+        offsetMhz = frequency_offset.toDouble(),
+    )
+
     return LoraSettings(
         preset = preset,
         reportedRadio = reported,
-        txPowerDbm = tx_power.takeIf { it > 0 },
-        frequencyMhz = override_frequency.takeIf { it > 0f }?.toDouble(),
+        txPowerDbm = tx?.dbm,
+        frequencyMhz = freq?.mhz,
         region = region.name,
+        txPowerEstimated = tx?.estimated ?: false,
+        frequencyEstimated = freq?.estimated ?: false,
     )
 }
 

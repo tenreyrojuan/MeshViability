@@ -1,6 +1,7 @@
 package com.example.meshviability.data.export
 
 import com.example.meshviability.domain.entities.Message
+import com.example.meshviability.domain.formatPlainDecimal
 import com.example.meshviability.domain.link.LinkParameters
 import com.example.meshviability.domain.link.LinkThresholds
 import com.example.meshviability.domain.link.MeasurementValidity
@@ -21,6 +22,9 @@ object SessionCsv {
     )
 
     private const val HZ_PER_KHZ = 1000.0
+    private const val DECIMALS = 6
+    // al empezar con uno de estos, una planilla ejecuta el contenido como fórmula (OWASP)
+    private const val FORMULA_START = "=+-@\t\r"
 
     fun build(
         messages: List<Message>,
@@ -32,8 +36,8 @@ object SessionCsv {
     ): String {
         val p = parameters
         val params = listOf(
-            p.preset.name, p.txPowerDbm.toString(), p.frequencyMhz.toString(), p.distanceKm?.toString().orEmpty(),
-            p.spreadingFactor.value.toString(), (p.bandwidthHz / HZ_PER_KHZ).toString(), p.noiseFigureDb.toString(),
+            p.preset.name, number(p.txPowerDbm), number(p.frequencyMhz), number(p.distanceKm),
+            p.spreadingFactor.value.toString(), number(p.bandwidthHz / HZ_PER_KHZ), number(p.noiseFigureDb),
         )
         val rows = messages.map { m ->
             // señal del texto recibido o, en uno propio, la del ACK del destinatario
@@ -43,20 +47,27 @@ object SessionCsv {
             val validity = m.measurementValidity(peerNodeNum, acceptUnknownHops, currentPreset = p.preset)
             val e = q?.takeIf { validity == MeasurementValidity.VALID }?.evaluate(p, thresholds)
             listOf(
-                m.timeStampMs.toString(), m.id.toUInt().toString(), label(m.fromNodeId), label(m.toNodeId),
-                m.content, if (m.signalQuality == null) m.status.name else "",
-                q?.rssiDbm?.toString().orEmpty(), q?.snrDb?.toString().orEmpty(),
+                m.timeStampMs.toString(), m.id.toUInt().toString(), text(label(m.fromNodeId)), text(label(m.toNodeId)),
+                text(m.content), if (m.signalQuality == null) m.status.name else "",
+                number(q?.rssiDbm?.toDouble()), number(q?.snrDb?.toDouble()),
                 q?.hops?.toString().orEmpty(),
                 when { sample == null -> ""; sample.fromAck -> "ack"; else -> "mensaje" },
                 q?.preset?.name.orEmpty(),
                 validity?.name.orEmpty(),
-                e?.margin?.rssiMarginDb?.toString().orEmpty(), e?.margin?.snrMarginDb?.toString().orEmpty(),
-                e?.margin?.worstDb?.toString().orEmpty(), e?.level?.name.orEmpty(),
-                e?.expectedRssiDbm?.toString().orEmpty(), e?.extraLossDb?.toString().orEmpty(),
+                number(e?.margin?.rssiMarginDb), number(e?.margin?.snrMarginDb),
+                number(e?.margin?.worstDb), e?.level?.name.orEmpty(),
+                number(e?.expectedRssiDbm), number(e?.extraLossDb),
             ) + params
         }
         return (listOf(HEADER) + rows).joinToString("\r\n", postfix = "\r\n") { row -> row.joinToString(",", transform = ::escape) }
     }
+
+    // decimal con punto y sin notación científica; vacío si no hay valor
+    private fun number(value: Double?): String = value?.let { formatPlainDecimal(it, DECIMALS) }.orEmpty()
+
+    // texto de terceros (mensajes, nombres de nodo): una fórmula se neutraliza con una comilla simple
+    private fun text(value: String): String =
+        if (value.isNotEmpty() && value[0] in FORMULA_START) "'$value" else value
 
     private fun escape(field: String): String =
         if (field.any { it == ',' || it == '"' || it == '\n' || it == '\r' }) "\"" + field.replace("\"", "\"\"") + "\"" else field

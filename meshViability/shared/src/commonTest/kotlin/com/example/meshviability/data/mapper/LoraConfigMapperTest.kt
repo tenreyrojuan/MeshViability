@@ -5,9 +5,12 @@ import com.example.meshviability.domain.link.ModemPreset
 import com.example.meshviability.domain.link.SpreadingFactor
 import com.example.meshviability.domain.link.withNodeSettings
 import org.meshtastic.proto.Config.LoRaConfig
+import org.meshtastic.proto.Config.LoRaConfig.RegionCode
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class LoraConfigMapperTest {
 
@@ -25,7 +28,10 @@ class LoraConfigMapperTest {
         assertEquals(250_000.0, s.preset!!.bandwidthHz)
         assertEquals("LONG_FAST", s.reportedRadio)
         assertEquals(20, s.txPowerDbm)
-        assertNull(s.frequencyMhz)
+        assertFalse(s.txPowerEstimated)
+        // sin override ni canal fijo: centro de la banda US (902-928), estimado
+        assertEquals(915.0, s.frequencyMhz)
+        assertTrue(s.frequencyEstimated)
         assertEquals("US", s.region)
     }
 
@@ -40,11 +46,29 @@ class LoraConfigMapperTest {
         assertEquals(500_000.0, shortTurbo.bandwidthHz)
     }
 
+    // los de la documentación oficial se mapean por nombre, igual que los de Long/Medium/Short
+    @Test
+    fun presetsDeLaDocumentacionSeMapeanPorNombre() {
+        val casos = mapOf(
+            LoRaConfig.ModemPreset.MEDIUM_TURBO to ModemPreset.MEDIUM_TURBO,
+            LoRaConfig.ModemPreset.LITE_FAST to ModemPreset.LITE_FAST,
+            LoRaConfig.ModemPreset.LITE_SLOW to ModemPreset.LITE_SLOW,
+            LoRaConfig.ModemPreset.NARROW_FAST to ModemPreset.NARROW_FAST,
+            LoRaConfig.ModemPreset.NARROW_SLOW to ModemPreset.NARROW_SLOW,
+        )
+        for ((wire, app) in casos) {
+            val s = LoRaConfig(use_preset = true, modem_preset = wire).toLoraSettings()
+            assertEquals(app, s.preset, "preset ${wire.name}")
+            assertEquals(wire.name, s.reportedRadio)
+        }
+    }
+
+    // TINY no está en la app (su ancho de banda no está confirmado): queda sin preset
     @Test
     fun presetQueLaAppNoConoceQuedaSinPreset() {
-        val s = LoRaConfig(use_preset = true, modem_preset = LoRaConfig.ModemPreset.NARROW_FAST).toLoraSettings()
+        val s = LoRaConfig(use_preset = true, modem_preset = LoRaConfig.ModemPreset.TINY_FAST).toLoraSettings()
         assertNull(s.preset)
-        assertEquals("NARROW_FAST", s.reportedRadio)
+        assertEquals("TINY_FAST", s.reportedRadio)
     }
 
     @Test
@@ -61,15 +85,104 @@ class LoraConfigMapperTest {
         assertEquals("manual: SF12, 31,25 kHz", s.reportedRadio)
     }
 
+    // sin región conocida no hay tabla de potencia: tx 0 queda null y se conserva lo de la UI
     @Test
-    fun potenciaCeroEsLaMaximaLegalYNoSeConoce() {
-        assertNull(LoRaConfig(use_preset = true, tx_power = 0).toLoraSettings().txPowerDbm)
+    fun potenciaCeroSinRegionConocidaNoSeEstima() {
+        val s = LoRaConfig(use_preset = true, tx_power = 0).toLoraSettings()
+        assertNull(s.txPowerDbm)
+        assertFalse(s.txPowerEstimated)
+    }
+
+    @Test
+    fun potenciaCeroEnUsEsLaMaximaRecortadaAlChip() {
+        val s = LoRaConfig(use_preset = true, tx_power = 0, region = RegionCode.US).toLoraSettings()
+        assertEquals(22, s.txPowerDbm)
+        assertTrue(s.txPowerEstimated)
+    }
+
+    @Test
+    fun potenciaExplicitaEnUsSeRespeta() {
+        val s = LoRaConfig(use_preset = true, tx_power = 10, region = RegionCode.US).toLoraSettings()
+        assertEquals(10, s.txPowerDbm)
+        assertFalse(s.txPowerEstimated)
+    }
+
+    @Test
+    fun loraTwentyFourNoSeEstimaNiPotenciaNiFrecuencia() {
+        val s = LoRaConfig(use_preset = true, tx_power = 0, region = RegionCode.LORA_24).toLoraSettings()
+        assertNull(s.txPowerDbm)
+        assertNull(s.frequencyMhz)
     }
 
     @Test
     fun frecuenciaSoloSiEstaFijadaAMano() {
         val s = LoRaConfig(use_preset = true, override_frequency = 915.5f).toLoraSettings()
         assertEquals(915.5, s.frequencyMhz)
+        assertFalse(s.frequencyEstimated)
+    }
+
+    @Test
+    fun overrideConFrequencyOffsetSumaElOffset() {
+        val s = LoRaConfig(use_preset = true, override_frequency = 915.5f, frequency_offset = 0.25f).toLoraSettings()
+        assertEquals(915.75, s.frequencyMhz!!, 1e-6)
+        assertFalse(s.frequencyEstimated)
+    }
+
+    @Test
+    fun frecuenciaSinOverrideEnChinaEsElCentroDeLaBanda() {
+        val s = LoRaConfig(use_preset = true, modem_preset = LoRaConfig.ModemPreset.LONG_FAST, region = RegionCode.CN).toLoraSettings()
+        assertEquals(490.0, s.frequencyMhz)
+        assertTrue(s.frequencyEstimated)
+    }
+
+    // Long Fast en US: 26 MHz / 0,25 MHz = 104 canales; el canal 1 da 902,125 MHz
+    @Test
+    fun canalFijoConPresetCalculaLaFrecuenciaExacta() {
+        val s = LoRaConfig(
+            use_preset = true,
+            modem_preset = LoRaConfig.ModemPreset.LONG_FAST,
+            region = RegionCode.US,
+            channel_num = 1,
+        ).toLoraSettings()
+        assertEquals(902.125, s.frequencyMhz!!, 1e-9)
+        assertFalse(s.frequencyEstimated)
+    }
+
+    @Test
+    fun canalFijoConPresetDesconocidoNoSeCalcula() {
+        val s = LoRaConfig(
+            use_preset = true,
+            modem_preset = LoRaConfig.ModemPreset.TINY_FAST,
+            region = RegionCode.US,
+            channel_num = 1,
+        ).toLoraSettings()
+        assertNull(s.frequencyMhz)
+    }
+
+    // manual: SF11 y 250 kHz, mismo cálculo que el preset Long Fast
+    @Test
+    fun canalFijoManualUsaElAnchoDeBandaManual() {
+        val s = LoRaConfig(
+            use_preset = false,
+            spread_factor = 11,
+            bandwidth = 250,
+            region = RegionCode.US,
+            channel_num = 1,
+        ).toLoraSettings()
+        assertEquals(902.125, s.frequencyMhz!!, 1e-9)
+    }
+
+    @Test
+    fun nodoEnChinaConTx0AplicaLoEstimadoAlParametroDeUi() {
+        val s = LoRaConfig(
+            use_preset = true,
+            modem_preset = LoRaConfig.ModemPreset.LONG_FAST,
+            tx_power = 0,
+            region = RegionCode.CN,
+        ).toLoraSettings()
+        val p = LinkParameters().withNodeSettings(s)
+        assertEquals(19.0, p.txPowerDbm)
+        assertEquals(490.0, p.frequencyMhz)
     }
 
     @Test

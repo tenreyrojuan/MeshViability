@@ -44,7 +44,8 @@ Prx = −71,7 dBm y M = 59,8 dB (los "≈ 60 dB" del enunciado), además de los 
 - Comparación: pérdida extra = RSSI esperado − RSSI medido.
 
 Solo cuenta como medición un paquete **directo** (hop_start − hop_limit = 0) que no llegó por MQTT. En uno
-retransmitido, RSSI y SNR son del último salto: se muestra como "no válido para medición". Con firmware
+retransmitido, RSSI y SNR son del último salto: se muestra como "no válido para medición". Si después llega la
+copia directa del mismo mensaje (mismo id y origen), esa reemplaza su señal: el mensaje cuenta una sola vez. Con firmware
 anterior a 2.3 los saltos no se conocen (hop_start = 0) y esos paquetes no cuentan, salvo que se active la
 opción en Medición.
 
@@ -62,37 +63,56 @@ nodo Meshtastic), la conexión falla con ese motivo en vez de quedar esperando.
 
 **Preset en vez de SF y ancho de banda sueltos.** En Predicción se elige un preset de Meshtastic, y el
 preset define SF, ancho de banda y SNR mínimo. Así no se puede armar una combinación que la radio no usa.
-Valores verificados contra la documentación oficial y el firmware (`MeshRadio.h`):
+Valores verificados contra la documentación oficial y el firmware (`MeshRadio.h`). Lite y Narrow salen
+solo de la documentación (el firmware master todavía no los mapea):
 
 | Preset | SF | BW | CR |
 |---|---|---|---|
 | Short Turbo | 7 | 500 kHz | 4/5 |
 | Short Fast | 7 | 250 kHz | 4/5 |
 | Short Slow | 8 | 250 kHz | 4/5 |
+| Medium Turbo | 9 | 500 kHz | 4/5 |
 | Medium Fast | 9 | 250 kHz | 4/5 |
 | Medium Slow | 10 | 250 kHz | 4/5 |
 | Long Turbo | 11 | 500 kHz | 4/8 |
 | **Long Fast** (por defecto) | 11 | 250 kHz | 4/5 |
 | Long Moderate | 11 | 125 kHz | 4/8 |
 | Long Slow (obsoleto desde 2.7) | 12 | 125 kHz | 4/8 |
+| Lite Fast | 9 | 125 kHz | 4/5 |
+| Lite Slow | 10 | 125 kHz | 4/5 |
+| Narrow Fast | 7 | 62,5 kHz | 4/6 |
+| Narrow Slow | 8 | 62,5 kHz | 4/6 |
+
+No están Tiny (ancho de banda sin confirmar) ni Very Long Slow (obsoleto).
 
 SNR mínimo por SF (hojas de datos de Semtech): SF7 −7,5 · SF8 −10 · SF9 −12,5 · SF10 −15 · SF11 −17,5 ·
-SF12 −20 dB. Con un nodo conectado que informa su preset, el selector queda bloqueado ("Informado por el
-nodo"). Sin nodo, se elige a mano. Si el nodo usa un preset de otra región (Lite, Narrow, Tiny), la app
-avisa y deja elegir a mano.
+SF12 −20 dB. Con un nodo conectado que informa su radio, el selector queda bloqueado ("Informado por el
+nodo"). Sin nodo, se elige a mano. Si el nodo usa una radio que la app no soporta (Tiny, por ejemplo),
+queda bloqueado, no se muestra predicción ni se miden sus paquetes, y se dice qué radio informó.
 
-**Distancia real entre nodos** (en m o km), en Predicción y en Medición. Sin distancia no se calculan el
+**Distancia real entre nodos** (en m o km, con coma decimal), en Predicción y en Medición. Se guarda en km:
+cambiar la unidad no cambia el cálculo. Sin distancia no se calculan el
 margen previsto, el RSSI esperado ni la pérdida extra. Si la pérdida extra da más de 3 dB negativa
 (más señal que en espacio libre), se muestra una advertencia en vez del número. Con RSSI mayor que
 −50 dBm se avisa que los nodos están muy cerca y que el SNR puede estar saturado.
 
 **Medición no mezcla presets**: cada medición guarda el preset con que llegó. Las de otro preset se
-descartan (motivo `OTHER_PRESET`, quedan en el CSV) y se avisa en pantalla.
+descartan (motivo `OTHER_PRESET`, quedan en el CSV) y se avisa en pantalla. Si la radio no era un
+preset que la app conoce, también se descartan (motivo `UNKNOWN_PRESET`).
 
-Lo que el nodo informa (preset, potencia Tx, frecuencia fijada a mano) reemplaza lo ingresado.
-`tx_power = 0` (máxima legal) y la frecuencia calculada por el firmware no llegan: se usan los valores de la
-pantalla (20 dBm y 915 MHz por defecto). Con US / Long Fast el firmware usa por defecto un canal cercano a
-906,875 MHz; si se quiere precisión, ingresar esa frecuencia.
+Lo que el nodo informa (preset, potencia Tx, frecuencia) reemplaza lo ingresado, y la pantalla dice de dónde
+sale cada valor:
+- **Informada**: el valor literal de la configuración del nodo.
+- **Estimada**: el nodo no lo dice, pero la región lo determina. `tx_power = 0` es la máxima de la región, con
+  tope de 22 dBm (el chip SX1262 de la Heltec V3); si la potencia informada supera ese límite, se usa el límite.
+  La frecuencia sin canal fijo se estima en el centro de la banda de la región (con US, 915 MHz).
+- **No estimable** (región o preset desconocidos, o región con sub-bandas por canal, como MY_919): el campo
+  conserva el valor de la app y dice que hay que ingresarlo a mano.
+
+Un valor estimado o informado que se corrige a mano dura hasta que llegue otra configuración del nodo (por
+ejemplo, al reconectar). Sin nodo conectado se usan los valores de la pantalla (20 dBm y 915 MHz por defecto).
+Con US / Long Fast el firmware usa por defecto un canal cercano a 906,875 MHz, distinto del centro de la
+banda: si se quiere precisión, ingresar esa frecuencia.
 
 ## Cómo probar cada pantalla
 

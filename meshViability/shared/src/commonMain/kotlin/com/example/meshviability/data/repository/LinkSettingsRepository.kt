@@ -50,8 +50,9 @@ class LinkSettingsRepository(nodeSettings: Flow<LoraSettings?>, scope: Coroutine
             .launchIn(scope)
     }
 
-    // con un nodo que informa su preset no se puede elegir otro: la radio usa ese
-    val presetLocked: Boolean get() = _node.value?.preset != null
+    // con un nodo que informa su radio no se puede elegir otro, aunque no sea un preset de la app:
+    // elegir uno distinto calcularía y mediría con una radio que el nodo no usa
+    val presetLocked: Boolean get() = _node.value != null
 
     fun updateParameters(transform: (LinkParameters) -> LinkParameters) = _parameters.update(transform)
 

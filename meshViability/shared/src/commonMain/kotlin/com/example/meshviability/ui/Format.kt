@@ -2,6 +2,7 @@ package com.example.meshviability.ui
 
 import com.example.meshviability.data.protocol.MeshProtocolClient
 import com.example.meshviability.domain.entities.MeshNode
+import com.example.meshviability.domain.formatPlainDecimal
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -20,8 +21,10 @@ fun formatDecimal(value: Double, decimals: Int = 1): String {
 }
 
 // valor editable: sin decimales sobrantes y con punto, como lo escribe el usuario
-fun formatInput(value: Double): String =
-    if (value == value.roundToLong().toDouble()) value.roundToLong().toString() else value.toString()
+fun formatInput(value: Double): String = formatPlainDecimal(value, INPUT_DECIMALS)
+
+// lo mismo con coma decimal, como el resto de la UI: "12,5"
+fun formatInputComma(value: Double): String = formatInput(value).replace('.', ',')
 
 fun formatElapsed(fromMs: Long, toMs: Long): String {
     val seconds = ((toMs - fromMs) / 1000).coerceAtLeast(0)
@@ -39,6 +42,8 @@ expect fun localUtcOffsetMs(epochMs: Long): Long
 
 private const val MINUTE_MS = 60_000L
 private const val MINUTES_PER_DAY = 24 * 60L
+// decimales de un valor editable: alcanza para milímetros en km sin notación científica
+private const val INPUT_DECIMALS = 9
 
 // "!1a2b3c4d" es como Meshtastic muestra un número de nodo
 fun nodeId(num: Int): String = "!" + num.toUInt().toString(16).padStart(8, '0')

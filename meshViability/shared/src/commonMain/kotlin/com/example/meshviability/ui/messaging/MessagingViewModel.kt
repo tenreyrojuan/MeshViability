@@ -195,6 +195,7 @@ private fun Message.toItemWith(snapshot: MessagingSnapshot, me: Int?): MessageIt
             MeasurementValidity.VIA_MQTT -> "No válido para medición: llegó por MQTT"
             MeasurementValidity.OTHER_NODE -> "No cuenta para la medición: no es el nodo B del enlace"
             MeasurementValidity.OTHER_PRESET -> "No cuenta para la medición: llegó con otro preset de radio"
+            MeasurementValidity.UNKNOWN_PRESET -> "No cuenta para la medición: la radio del nodo no es un preset que la app conoce"
         },
     )
 }

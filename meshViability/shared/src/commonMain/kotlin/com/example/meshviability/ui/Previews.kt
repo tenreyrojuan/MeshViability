@@ -91,8 +91,9 @@ private val nodeSettings = LoraSettings(
     preset = ModemPreset.LONG_FAST,
     reportedRadio = "LONG_FAST",
     txPowerDbm = 20,
-    frequencyMhz = null,
+    frequencyMhz = 915.0,
     region = "US",
+    frequencyEstimated = true,
 )
 
 // los previews muestran un enlace con la distancia ya cargada

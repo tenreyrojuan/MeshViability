@@ -105,8 +105,14 @@ class LinkMeasurementTest {
         val m = recibido(0x5678).copy(signalQuality = medicion(hops = 0).copy(preset = ModemPreset.MEDIUM_FAST))
         assertEquals(MeasurementValidity.OTHER_PRESET, m.measurementValidity(0x5678, currentPreset = ModemPreset.LONG_FAST))
         assertEquals(MeasurementValidity.VALID, m.measurementValidity(0x5678, currentPreset = ModemPreset.MEDIUM_FAST))
-        // sin preset conocido no se descarta
-        assertEquals(MeasurementValidity.VALID, recibido(0x5678).measurementValidity(0x5678, currentPreset = ModemPreset.LONG_FAST))
+    }
+
+    // la radio informó un preset que la app no conoce: esa medición no se mezcla con las del preset
+    @Test
+    fun medicionDePresetDesconocidoNoCuenta() {
+        assertEquals(MeasurementValidity.UNKNOWN_PRESET, recibido(0x5678).measurementValidity(0x5678, currentPreset = ModemPreset.LONG_FAST))
+        // sin preset actual (no se filtra por preset) sigue valiendo
+        assertEquals(MeasurementValidity.VALID, recibido(0x5678).measurementValidity(0x5678))
     }
 
     @Test

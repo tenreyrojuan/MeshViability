@@ -34,7 +34,7 @@ class PredictionViewModelTest {
 
     private fun PredictionUiState.field(f: LinkField) = fields.single { it.field == f }
 
-    private fun nodoCon(preset: ModemPreset?, reported: String = preset?.name ?: "NARROW_FAST", txPower: Int? = null) =
+    private fun nodoCon(preset: ModemPreset?, reported: String = preset?.name ?: "TINY_FAST", txPower: Int? = null) =
         LoraSettings(preset = preset, reportedRadio = reported, txPowerDbm = txPower, frequencyMhz = null, region = "US")
 
     private data class Setup(val node: MutableStateFlow<LoraSettings?>, val settings: LinkSettingsRepository, val vm: PredictionViewModel)
@@ -101,16 +101,18 @@ class PredictionViewModelTest {
         assertEquals("Ingresá un número", vm.uiState.value.distance.supportingText)
     }
 
-    // el número escrito se conserva y se interpreta en la unidad nueva
+    // el número se convierte a la unidad nueva: la distancia física no cambia
     @Test
-    fun cambiarLaUnidadReinterpretaElNumero() = runTest {
+    fun cambiarLaUnidadConvierteElNumero() = runTest {
         val (_, settings, vm) = setup()
         vm.onDistanceChange("2")
         assertEquals(0.002, settings.parameters.value.distanceKm!!, 1e-12)
+        val pathLoss = vm.uiState.value.result!!.pathLoss
 
         vm.onDistanceUnitChange(DistanceUnit.KILOMETERS)
-        assertEquals(2.0, settings.parameters.value.distanceKm!!, 1e-12)
-        assertEquals("97,7 dB", vm.uiState.value.result!!.pathLoss)
+        assertEquals("0,002", vm.uiState.value.distance.text)
+        assertEquals(0.002, settings.parameters.value.distanceKm!!, 1e-12)
+        assertEquals(pathLoss, vm.uiState.value.result!!.pathLoss)
     }
 
     @Test
@@ -126,7 +128,7 @@ class PredictionViewModelTest {
         vm.onPresetChange(ModemPreset.SHORT_FAST)
         s = vm.uiState.value
         assertEquals(ModemPreset.SHORT_FAST, s.preset)
-        // SF7 con 250 kHz: −120 + 6 − 7,5
+        // SF7 con 250 kHz: −120 + 6 − 7,5
         assertEquals("-121,5 dBm", s.result!!.sensitivity)
         assertEquals("SF7 · 250 kHz · CR 4/5 · SNR mínimo −7,5 dB", s.presetDetail)
     }
@@ -162,16 +164,37 @@ class PredictionViewModelTest {
         assertEquals(ModemPreset.LONG_FAST, vm.uiState.value.preset)
     }
 
-    // el nodo usa un preset que la app no conoce: no se bloquea y se avisa
+    // el nodo usa una radio que la app no soporta: sigue bloqueada, no se calcula con un preset inventado
     @Test
-    fun presetDesconocidoDelNodoNoBloquea() = runTest {
-        val (node, _, vm) = setup()
-        node.value = nodoCon(preset = null, reported = "NARROW_FAST")
+    fun presetDesconocidoDelNodoBloqueaYNoCalcula() = runTest {
+        val (node, settings, vm) = setup()
+        node.value = nodoCon(preset = null, reported = "TINY_FAST")
         runCurrent()
 
         val s = vm.uiState.value
-        assertFalse(s.presetLocked)
-        assertEquals("El nodo usa NARROW_FAST, que la app no reconoce: elegí el preset a mano", s.presetSupportingText)
+        assertTrue(s.presetLocked)
+        assertEquals("TINY_FAST", s.unsupportedRadio)
+        assertEquals("El nodo usa TINY_FAST, que la app no soporta: no se calcula ni se mide con esa radio", s.presetSupportingText)
+        assertNull(s.result)
+        assertTrue(s.budget.isEmpty())
+        assertEquals("", s.radioSummary)
+        assertTrue(s.presetOptions.none { it.selected })
+
+        vm.onPresetChange(ModemPreset.SHORT_FAST)
+        assertEquals(ModemPreset.LONG_FAST, settings.parameters.value.preset)
+    }
+
+    @Test
+    fun presetDeLaDocumentacionDelNodoSeUsaYBloquea() = runTest {
+        val (node, _, vm) = setup()
+        node.value = nodoCon(ModemPreset.NARROW_FAST)
+        runCurrent()
+
+        val s = vm.uiState.value
+        assertTrue(s.presetLocked)
+        assertNull(s.unsupportedRadio)
+        assertEquals(ModemPreset.NARROW_FAST, s.preset)
+        assertEquals("-127,5 dBm", s.result!!.sensitivity)
     }
 
     @Test
@@ -183,7 +206,7 @@ class PredictionViewModelTest {
 
         node.value = nodoCon(ModemPreset.MEDIUM_FAST)
         runCurrent()
-        // SF9 con 250 kHz: −120 + 6 − 12,5
+        // SF9 con 250 kHz: −120 + 6 − 12,5
         assertEquals("-126,5 dBm", vm.uiState.value.result!!.sensitivity)
     }
 
@@ -243,16 +266,86 @@ class PredictionViewModelTest {
         assertEquals(ModemPreset.MEDIUM_FAST, s.preset)
         assertTrue(s.presetLocked)
         assertEquals("Nodo conectado: radio MEDIUM_FAST · Región US", s.nodeSummary)
-        assertEquals("Informado por el nodo", s.field(LinkField.TX_POWER).supportingText)
+        assertEquals("Informada por el nodo", s.field(LinkField.TX_POWER).supportingText)
     }
 
     @Test
     fun muestraLaFrecuenciaUsadaEnElCalculo() = runTest {
         val vm = setup().vm
-        assertEquals("Cálculo con Long Fast (SF11 · 250 kHz) a 915 MHz (por defecto)", vm.uiState.value.radioSummary)
+        assertEquals("Cálculo con Long Fast (SF11 · 250 kHz) a 915 MHz · por defecto", vm.uiState.value.radioSummary)
 
         vm.onFieldChange(LinkField.FREQUENCY, "916,5")
-        assertEquals("Cálculo con Long Fast (SF11 · 250 kHz) a 916,5 MHz (ingresada a mano)", vm.uiState.value.radioSummary)
+        assertEquals("Cálculo con Long Fast (SF11 · 250 kHz) a 916,5 MHz · ingresada a mano", vm.uiState.value.radioSummary)
+    }
+
+    @Test
+    fun sinNodoLosCamposMuestranSuPista() = runTest {
+        val s = setup().vm.uiState.value
+        assertEquals("Por defecto 915 MHz (banda ISM de la región US)", s.field(LinkField.FREQUENCY).supportingText)
+        assertEquals("Heltec V3: hasta 22 dBm", s.field(LinkField.TX_POWER).supportingText)
+    }
+
+    @Test
+    fun frecuenciaEstimadaSeRotulaComoEstimada() = runTest {
+        val (node, _, vm) = setup()
+        node.value = LoraSettings(
+            preset = ModemPreset.LONG_FAST, reportedRadio = "LONG_FAST", txPowerDbm = 20, frequencyMhz = 915.0,
+            region = "US", frequencyEstimated = true,
+        )
+        runCurrent()
+
+        val s = vm.uiState.value
+        assertEquals("Estimada por la región del nodo (canal central)", s.field(LinkField.FREQUENCY).supportingText)
+        assertTrue(s.field(LinkField.FREQUENCY).fromNode)
+        assertEquals("Cálculo con Long Fast (SF11 · 250 kHz) a 915 MHz · estimada por la región del nodo (canal central)", s.radioSummary)
+    }
+
+    @Test
+    fun potenciaEstimadaSeRotulaConElTopeDelChip() = runTest {
+        val (node, _, vm) = setup()
+        node.value = LoraSettings(
+            preset = ModemPreset.LONG_FAST, reportedRadio = "LONG_FAST", txPowerDbm = 22, frequencyMhz = 915.0,
+            region = "US", txPowerEstimated = true, frequencyEstimated = true,
+        )
+        runCurrent()
+
+        assertEquals(
+            "Estimada: máxima de la región, con tope de 22 dBm del chip",
+            vm.uiState.value.field(LinkField.TX_POWER).supportingText,
+        )
+    }
+
+    // el nodo no informa frecuencia: el valor de la UI sigue, pero el texto deja claro que no viene del nodo
+    @Test
+    fun frecuenciaNoEstimableSeRotulaYSigueEditable() = runTest {
+        val (node, settings, vm) = setup()
+        node.value = LoraSettings(
+            preset = ModemPreset.LONG_FAST, reportedRadio = "LONG_FAST", txPowerDbm = null, frequencyMhz = null,
+            region = "MY_919",
+        )
+        runCurrent()
+
+        val s = vm.uiState.value
+        assertEquals("No se pudo estimar: ingresala a mano", s.field(LinkField.FREQUENCY).supportingText)
+        assertFalse(s.field(LinkField.FREQUENCY).fromNode)
+        assertEquals("No informada: ajustala a mano", s.field(LinkField.TX_POWER).supportingText)
+        assertEquals("Cálculo con Long Fast (SF11 · 250 kHz) a 915 MHz · no se pudo estimar: ingresala a mano", s.radioSummary)
+
+        vm.onFieldChange(LinkField.FREQUENCY, "916,5")
+        assertEquals(916.5, settings.parameters.value.frequencyMhz, 1e-9)
+        assertEquals("916,5", vm.uiState.value.field(LinkField.FREQUENCY).text)
+    }
+
+    // el campo de potencia también vuelve a ser editable cuando el nodo no la informa
+    @Test
+    fun potenciaNoInformadaSigueEditable() = runTest {
+        val (node, settings, vm) = setup()
+        node.value = LoraSettings(preset = ModemPreset.LONG_FAST, reportedRadio = "LONG_FAST", txPowerDbm = null, frequencyMhz = 915.0, region = "XX")
+        runCurrent()
+
+        vm.onFieldChange(LinkField.TX_POWER, "17,5")
+        assertEquals(17.5, settings.parameters.value.txPowerDbm, 1e-9)
+        assertEquals("17,5", vm.uiState.value.field(LinkField.TX_POWER).text)
     }
 
     @Test
@@ -268,5 +361,16 @@ class PredictionViewModelTest {
         assertEquals("+59,8 dB", s.budget.last().value)
         assertEquals("−0,0 dB", s.budget.single { it.label == "Pérdida en cables" }.value)
         assertEquals(LinkSection.entries, s.sections.map { it.section })
+    }
+
+    // −0,04 dB se redondea a 0,0: no lleva signo menos
+    @Test
+    fun elSignoNoAparecePorUnRedondeoACero() = runTest {
+        val vm = setup().vm
+        vm.onDistanceUnitChange(DistanceUnit.KILOMETERS)
+        vm.onDistanceChange("1")
+        vm.onFieldChange(LinkField.TX_ANTENNA_GAIN, "-0,04")
+
+        assertEquals("0,0 dBi", vm.uiState.value.budget.single { it.label == "Ganancia de antenas" }.value)
     }
 }

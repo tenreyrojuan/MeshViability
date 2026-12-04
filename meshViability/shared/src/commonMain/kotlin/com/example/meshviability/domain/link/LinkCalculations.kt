@@ -57,6 +57,7 @@ enum class SpreadingFactor(val value: Int, val requiredSnrDb: Double) {
 
 // Anchos de banda usados por los presets de Meshtastic.
 object LoraBandwidth {
+    const val KHZ_62_5_IN_HZ = 62_500.0
     const val KHZ_125_IN_HZ = 125_000.0
     const val KHZ_250_IN_HZ = 250_000.0
     const val KHZ_500_IN_HZ = 500_000.0
@@ -66,7 +67,9 @@ object LoraBandwidth {
 // no se eligen por separado. Valores verificados el 01/12/2026 contra la documentación oficial
 // (meshtastic.org/docs/overview/radio-settings) y el firmware (src/mesh/MeshRadio.h,
 // modemPresetToParams); coinciden. LONG_SLOW figura como obsoleto desde el firmware 2.7.
-// No se incluyen los presets de bandas angostas de otras regiones (LITE, NARROW, TINY).
+// LITE_* y NARROW_* salen solo de la documentación: el firmware master todavía no los mapea.
+// TINY_* (ancho de banda sin confirmar: 15,6 kHz en la doc, 20 kHz en el .proto) y VERY_LONG_SLOW
+// (obsoleto) quedan fuera a propósito: un nodo que los usa aparece como radio no soportada.
 enum class ModemPreset(
     val label: String,
     val spreadingFactor: SpreadingFactor,
@@ -76,12 +79,17 @@ enum class ModemPreset(
     SHORT_TURBO("Short Turbo", SpreadingFactor.SF7, LoraBandwidth.KHZ_500_IN_HZ, "4/5"),
     SHORT_FAST("Short Fast", SpreadingFactor.SF7, LoraBandwidth.KHZ_250_IN_HZ, "4/5"),
     SHORT_SLOW("Short Slow", SpreadingFactor.SF8, LoraBandwidth.KHZ_250_IN_HZ, "4/5"),
+    MEDIUM_TURBO("Medium Turbo", SpreadingFactor.SF9, LoraBandwidth.KHZ_500_IN_HZ, "4/5"),
     MEDIUM_FAST("Medium Fast", SpreadingFactor.SF9, LoraBandwidth.KHZ_250_IN_HZ, "4/5"),
     MEDIUM_SLOW("Medium Slow", SpreadingFactor.SF10, LoraBandwidth.KHZ_250_IN_HZ, "4/5"),
     LONG_TURBO("Long Turbo", SpreadingFactor.SF11, LoraBandwidth.KHZ_500_IN_HZ, "4/8"),
     LONG_FAST("Long Fast", SpreadingFactor.SF11, LoraBandwidth.KHZ_250_IN_HZ, "4/5"),
     LONG_MODERATE("Long Moderate", SpreadingFactor.SF11, LoraBandwidth.KHZ_125_IN_HZ, "4/8"),
-    LONG_SLOW("Long Slow", SpreadingFactor.SF12, LoraBandwidth.KHZ_125_IN_HZ, "4/8");
+    LONG_SLOW("Long Slow", SpreadingFactor.SF12, LoraBandwidth.KHZ_125_IN_HZ, "4/8"),
+    LITE_FAST("Lite Fast", SpreadingFactor.SF9, LoraBandwidth.KHZ_125_IN_HZ, "4/5"),
+    LITE_SLOW("Lite Slow", SpreadingFactor.SF10, LoraBandwidth.KHZ_125_IN_HZ, "4/5"),
+    NARROW_FAST("Narrow Fast", SpreadingFactor.SF7, LoraBandwidth.KHZ_62_5_IN_HZ, "4/6"),
+    NARROW_SLOW("Narrow Slow", SpreadingFactor.SF8, LoraBandwidth.KHZ_62_5_IN_HZ, "4/6");
 
     fun sensitivityDbm(
         noiseFigureDb: Double = DEFAULT_NOISE_FIGURE_DB,

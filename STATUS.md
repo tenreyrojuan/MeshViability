@@ -14,7 +14,7 @@ Cómo trabajar en el código: [`AGENTS.md`](AGENTS.md). Qué hace la app y cómo
 | Escritorio por USB | Funciona (probado con Heltec V3, firmware 2.7.26) |
 | Android por Bluetooth LE | Implementado; no se compiló en esta fecha (falta SDK en la terminal) |
 | iOS | Solo UI común + nodo simulado; no se compila en Windows |
-| Tests | 166 tests JVM, todos pasan (corridos en ruta ASCII, ver "Problemas conocidos"); los de Android no se pudieron correr |
+| Tests | 246 tests JVM, todos pasan (corridos en ruta ASCII, ver "Problemas conocidos"; 03/12/2026) (corridos en ruta ASCII, ver "Problemas conocidos"); los de Android no se pudieron correr |
 
 ## Hecho
 
@@ -23,6 +23,8 @@ Valores coherentes con la radio (01/12/2026, rama `feature/presets-coherentes`):
   cualquier toque pisaba el SF del nodo (con el ancho de banda del nodo, una combinación inexistente).
 - **Preset** en vez de SF y ancho de banda: tabla verificada con la documentación oficial y el firmware;
   bloqueado con "Informado por el nodo" si hay nodo conectado; manual (Long Fast por defecto) sin nodo.
+  Suma Medium Turbo, Lite Fast/Slow y Narrow Fast/Slow (solo docs). Tiny y Very Long Slow quedan fuera:
+  con esa radio el nodo queda bloqueado, sin predicción y sus mediciones se descartan (`UNKNOWN_PRESET`).
 - **Distancia real entre nodos** (m o km) en Predicción y Medición, con validación. Sin distancia no hay
   margen previsto ni pérdida extra ("Ingresá la distancia para comparar"); antes se usaba 1 km fijo.
 - Advertencias: pérdida extra negativa (más de 3 dB mejor que el espacio libre) y RSSI > −50 dBm (SNR
@@ -30,7 +32,20 @@ Valores coherentes con la radio (01/12/2026, rama `feature/presets-coherentes`):
 - Cada medición guarda su preset; las de otro preset no se mezclan (`OTHER_PRESET`) y se avisa.
 - Factor de ruido con atajos "Típico (6 dB)" y "Heltec V3 (≈ 9 dB)"; rangos válidos en todos los campos.
 - Se muestra la frecuencia y el preset con que se calcula, y de dónde salen.
-- CSV: columnas `preset_medicion` y `preset`; `distancia_km` vacía si no se ingresó.
+- CSV: columnas `preset_medicion` y `preset`; `distancia_km` vacía si no se ingresó. Números en decimal plano
+  (sin `5.0E-4`) y textos de terceros que empiezan con `= + - @` llevan una comilla simple adelante.
+
+Cambios del 03/12/2026 (estimaciones por región y rótulos):
+- **Potencia y frecuencia estimadas por región** (ver README): cada valor se rotula "informada", "estimada" o
+  "no se pudo estimar: ingresala a mano". Sin nodo, el campo muestra su pista de siempre.
+- **Distancia**: se escribe en m o km con coma decimal; se guarda en km, así que cambiar de unidad no cambia el
+  cálculo.
+- **Medición**: una copia directa de un mensaje que antes llegó retransmitido (mismo id y origen) reemplaza su
+  señal; el mensaje no se cuenta dos veces (`MessageRepository`).
+- **Transporte**: el framing serie rechaza cabeceras con largo mayor que 512 bytes y busca el próximo inicio de
+  trama byte a byte; lo que llega de un medio inactivo se descarta.
+- **Medición**: el aviso de descartes nombra también la radio que la app no conoce (`UNKNOWN_PRESET`).
+- `formatPlainDecimal` pasó a `domain`: el CSV ya no depende de `ui`.
 
 Cambios del 01/12/2026 (medición con ACKs, commit `00073ad`):
 - **Medición con ACKs**: el ACK que manda el nodo B al confirmar un mensaje nuestro trae RSSI/SNR/saltos
