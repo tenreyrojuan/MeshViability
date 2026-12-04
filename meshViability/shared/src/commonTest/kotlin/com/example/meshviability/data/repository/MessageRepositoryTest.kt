@@ -26,7 +26,14 @@ class MeshRepositoryTest {
 
     // simula un paquete que llega desde la malla
     // eliminar en el futuro (cuando tengamos las placas)
-    private fun paquete(portnum: PortNum, texto: String, from: Int = 0x5678) = FromRadio(
+    // hop_limit = 3 es directo (sale con 3 y llega con 3); uno menor es retransmitido
+    private fun paquete(
+        portnum: PortNum,
+        texto: String,
+        from: Int = 0x5678,
+        hopLimit: Int = 3,
+        viaMqtt: Boolean = false,
+    ) = FromRadio(
         packet = MeshPacket(
             from = from,
             to = -1,
@@ -34,7 +41,8 @@ class MeshRepositoryTest {
             rx_rssi = -95,
             rx_snr = 4.25f,
             hop_start = 3,
-            hop_limit = 3,
+            hop_limit = hopLimit,
+            via_mqtt = viaMqtt,
             decoded = Data(portnum = portnum, payload = texto.encodeUtf8()),
         ),
     )
@@ -131,6 +139,75 @@ class MeshRepositoryTest {
         runCurrent()
 
         assertEquals(2, repo.messages.value.size)
+    }
+
+    // la misma radiodifusión puede llegar por dos caminos: la medición que vale es la directa
+    @Test
+    fun copiaDirectaReemplazaLaMedicionRetransmitida() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B", hopLimit = 1))
+        runCurrent()
+        assertEquals(2, repo.messages.value.single().signalQuality!!.hops)
+
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B"))
+        runCurrent()
+
+        val msg = repo.messages.value.single()
+        assertEquals(0, msg.signalQuality!!.hops)
+        assertEquals(ModemPreset.LONG_FAST, msg.signalQuality!!.preset)
+    }
+
+    @Test
+    fun copiaRetransmitidaNoPisaLaMedicionDirecta() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B"))
+        runCurrent()
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B", hopLimit = 1))
+        runCurrent()
+
+        val msg = repo.messages.value.single()
+        assertEquals(0, msg.signalQuality!!.hops)
+    }
+
+    // una copia por MQTT no es directa aunque tenga 0 saltos: no reemplaza a la de radio
+    @Test
+    fun copiaPorMqttNoPisaLaDirectaNiReemplazaLaRetransmitida() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B", hopLimit = 1))
+        runCurrent()
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B", viaMqtt = true))
+        runCurrent()
+
+        val msg = repo.messages.value.single()
+        assertEquals(2, msg.signalQuality!!.hops)
+        assertEquals(false, msg.signalQuality!!.viaMqtt)
+    }
+
+    @Test
+    fun copiasRetransmitidasRepetidasNoDuplicanElMensaje() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B", hopLimit = 1))
+        fake.push(paquete(PortNum.TEXT_MESSAGE_APP, "hola desde B", hopLimit = 1))
+        runCurrent()
+
+        assertEquals(1, repo.messages.value.size)
+        assertEquals(2, repo.messages.value.single().signalQuality!!.hops)
     }
 
     @Test
@@ -234,6 +311,27 @@ class MeshRepositoryTest {
         fake.push(confirmacion(requestId = fake.sent.last().packet!!.id, from = 0x5678))
         runCurrent()                                   // el ACK se procesa antes de que send() vuelva
         escribiendo.complete(Unit)
+        runCurrent()
+
+        assertEquals(MessageStatus.DELIVERED, repo.messages.value.single().status)
+    }
+
+    // el ACK llegó durante el envío y después la escritura falla: una entrega confirmada no vuelve a fallida
+    @Test
+    fun siLaEscrituraFallaDespuesDeUnAckElMensajeQuedaEntregado() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        val escribiendo = CompletableDeferred<Unit>()
+        fake.holdPacketSends = escribiendo
+        launch { runCatching { repo.sendText("hola B", to = 0x5678) } }
+        runCurrent()
+
+        fake.push(confirmacion(requestId = fake.sent.last().packet!!.id, from = 0x5678))
+        runCurrent()
+        escribiendo.completeExceptionally(IllegalStateException("Puerto USB desconectado"))
         runCurrent()
 
         assertEquals(MessageStatus.DELIVERED, repo.messages.value.single().status)
@@ -469,6 +567,50 @@ class MeshRepositoryTest {
         assertEquals(0, signal.hops)
         // un mensaje propio no tiene señal propia: solo la del ACK
         assertNull(repo.messages.value.single().signalQuality)
+    }
+
+    // el ACK de B llega retransmitido y después directo: la señal que queda es la directa
+    @Test
+    fun elAckDirectoDelDestinatarioReemplazaSuSenalRetransmitida() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola B", to = 0x5678)
+        val id = repo.messages.value.single().id
+        val ackDeB = confirmacion(requestId = id, from = 0x5678)
+        fake.push(ackDeB.copy(packet = ackDeB.packet!!.copy(rx_rssi = -100, rx_snr = 2f, hop_start = 2, hop_limit = 1)))
+        runCurrent()
+        assertEquals(1, repo.messages.value.single().ackSignal!!.hops)
+
+        fake.push(ackDeB.copy(packet = ackDeB.packet!!.copy(rx_rssi = -90, rx_snr = 5.5f, hop_start = 2, hop_limit = 2)))
+        runCurrent()
+
+        val signal = repo.messages.value.single().ackSignal!!
+        assertEquals(-90f, signal.rssiDbm)
+        assertEquals(0, signal.hops)
+    }
+
+    // al revés: la directa llega primero y la retransmitida después no la pisa
+    @Test
+    fun elAckRetransmitidoNoPisaLaSenalDirectaDelDestinatario() = runTest {
+        val fake = FakeTransport()
+        val repo = MeshRepository(MeshProtocolClient(fake, backgroundScope), backgroundScope, now = { 1000L })
+        repo.connect("fake")
+        runCurrent()
+
+        repo.sendText("hola B", to = 0x5678)
+        val id = repo.messages.value.single().id
+        val ackDeB = confirmacion(requestId = id, from = 0x5678)
+        fake.push(ackDeB.copy(packet = ackDeB.packet!!.copy(rx_rssi = -90, rx_snr = 5.5f, hop_start = 2, hop_limit = 2)))
+        runCurrent()
+        fake.push(ackDeB.copy(packet = ackDeB.packet!!.copy(rx_rssi = -100, rx_snr = 2f, hop_start = 2, hop_limit = 1)))
+        runCurrent()
+
+        val signal = repo.messages.value.single().ackSignal!!
+        assertEquals(-90f, signal.rssiDbm)
+        assertEquals(0, signal.hops)
     }
 
     @Test
