@@ -69,6 +69,11 @@ class MeshProtocolClient(
     private var myNodeNum: Int? = null
     private var handshakeJob: Job? = null
 
+    // conexionSeq numera cada connect(); conexionVigente es 0 tras un disconnect().
+    // un connect que queda obsoleto mientras espera al transporte no sigue adelante.
+    private var conexionSeq = 0
+    private var conexionVigente = 0
+
     /** Empieza a escuchar al nodo. Llamar una vez, antes de connect(). */
     fun start() {
         transport.incoming
@@ -84,6 +89,11 @@ class MeshProtocolClient(
     /** Conecta y arranca el handshake pidiendo la configuración. */
     suspend fun connect(address: String) {
         MeshLog.log("CONEXION", "conectando a $address")
+        conexionSeq += 1
+        val generacion = conexionSeq
+        conexionVigente = generacion
+        // el nodo anterior ya no sirve: la UI no tiene que ver Ready mientras conecta el nuevo
+        _state.value = MeshState.Disconnected
         // no quedan datos del nodo anterior
         _nodes.value = emptyMap()
         _loraConfig.value = null
@@ -94,8 +104,16 @@ class MeshProtocolClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (generacion != conexionVigente) return
             MeshLog.log("CONEXION", "no se pudo conectar: ${e.message ?: "sin detalle"}")
             _state.value = MeshState.Failed(e.message ?: "No se pudo conectar con el nodo")
+            return
+        }
+        if (generacion != conexionVigente) {
+            // el usuario cortó (o pidió otra conexión) mientras esperábamos al transporte
+            MeshLog.log("CONEXION", "conexión cancelada")
+            // solo cortamos si nadie más la reemplazó, para no tirar la conexión nueva
+            if (conexionVigente == 0) desconectarTransporte()
             return
         }
         _state.value = MeshState.Configuring
@@ -106,10 +124,13 @@ class MeshProtocolClient(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (generacion != conexionVigente) return
             MeshLog.log("CONEXION", "no se pudo pedir la configuración: ${e.message ?: "sin detalle"}")
             _state.value = MeshState.Failed(e.message ?: "No se pudo pedir la configuración al nodo")
             return
         }
+        // si cortaron mientras se enviaba, disconnect() ya limpió todo
+        if (generacion != conexionVigente) return
         MeshLog.log("CONEXION", "handshake iniciado (config id $id)")
         vigilarHandshake(id)
     }
@@ -123,23 +144,38 @@ class MeshProtocolClient(
                 val motivo = "El nodo no respondió en ${handshakeTimeoutMs / 1000} s. ¿Elegiste un nodo Meshtastic?"
                 _state.value = MeshState.Failed(motivo)
                 MeshLog.log("CONEXION", motivo)
-                try {
-                    transport.disconnect()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    MeshLog.log("CONEXION", "error al cortar el enlace: ${e.message ?: "sin detalle"}")
-                }
+                desconectarTransporte()
             }
         }
     }
 
     suspend fun disconnect() {
+        conexionVigente = 0
         handshakeJob?.cancel()
         handshakeJob = null
-        transport.disconnect()
+        // aunque el transporte falle al cortar, el estado tiene que quedar Disconnected
+        desconectarTransporte()
         _state.value = MeshState.Disconnected
         MeshLog.log("CONEXION", "desconectado por el usuario")
+    }
+
+    private suspend fun desconectarTransporte() {
+        try {
+            transport.disconnect()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            MeshLog.log("CONEXION", "error al cortar el enlace: ${e.message ?: "sin detalle"}")
+        }
+    }
+
+    // corta el handshake con un motivo para la UI y libera el enlace
+    private fun fallarHandshake(motivo: String) {
+        handshakeJob?.cancel()
+        handshakeJob = null
+        _state.value = MeshState.Failed(motivo)
+        MeshLog.log("CONEXION", motivo)
+        scope.launch { desconectarTransporte() }
     }
 
     private fun decodeOrNull(bytes: ByteArray): FromRadio? =
@@ -175,16 +211,28 @@ class MeshProtocolClient(
         }
         // fin del handshake
         msg.config_complete_id?.let { id ->
-            if (id == configId) {
-                handshakeJob?.cancel()
-                handshakeJob = null
-                _state.value = MeshState.Ready(myNodeNum ?: 0)
-                MeshLog.log("CONEXION", "handshake completo, listo (nodo ${nodeHex(myNodeNum ?: 0)})")
+            if (id != configId) return@let
+            val estado = _state.value
+            if (estado !is MeshState.Configuring) {
+                MeshLog.log("CONEXION", "config completa ignorada: estado $estado")
+                return@let
             }
+            val num = myNodeNum
+            if (num == null) {
+                // sin my_info no sabemos quiénes somos: no podemos enviar con datos válidos
+                fallarHandshake("El nodo no informó su número de nodo (my_info). Probá reconectar.")
+                return@let
+            }
+            handshakeJob?.cancel()
+            handshakeJob = null
+            _state.value = MeshState.Ready(num)
+            MeshLog.log("CONEXION", "handshake completo, listo (nodo ${nodeHex(num)})")
         }
         // mensaje que llegó por la malla
         msg.packet?.let { packet ->
-            _packets.tryEmit(packet)
+            if (!_packets.tryEmit(packet)) {
+                MeshLog.log("RX", "paquete descartado: buffer lleno (${nodeHex(packet.from)} id ${packet.id})")
+            }
             MeshLog.log("RX", describirRecibido(packet))
         }
 

@@ -35,8 +35,22 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+    // la firma sale de ~/.gradle/gradle.properties (nunca del repo); sin esas claves el release
+    // queda sin firmar y los builds de debug siguen funcionando
+    val releaseStoreFile = providers.gradleProperty("MV_KEYSTORE").orNull
+    signingConfigs {
+        if (releaseStoreFile != null) {
+            create("release") {
+                storeFile = file(releaseStoreFile)
+                storePassword = providers.gradleProperty("MV_STORE_PASSWORD").get()
+                keyAlias = providers.gradleProperty("MV_KEY_ALIAS").get()
+                keyPassword = providers.gradleProperty("MV_KEY_PASSWORD").get()
+            }
+        }
+    }
     buildTypes {
         release {
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

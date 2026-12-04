@@ -18,6 +18,8 @@ compose.desktop {
 
         nativeDistributions {
             targetFormats(TargetFormat.Deb, TargetFormat.Msi, TargetFormat.Dmg)
+            // módulos que jpackage no detecta solo (salida de suggestRuntimeModules)
+            modules("java.instrument", "jdk.unsupported")
             packageName = "meshViability"
             packageVersion = "1.0.0"
         }

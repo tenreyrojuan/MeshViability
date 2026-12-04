@@ -18,10 +18,13 @@ import com.example.meshviability.ui.distanceUi
 import com.example.meshviability.ui.formatDecimal
 import com.example.meshviability.ui.formatDistance
 import com.example.meshviability.ui.formatInput
+import com.example.meshviability.ui.formatInputComma
+import com.example.meshviability.ui.frequencySource
 import com.example.meshviability.ui.measurement.label
 import com.example.meshviability.ui.parseDecimal
 import com.example.meshviability.ui.presetSource
 import com.example.meshviability.ui.radioSummary
+import com.example.meshviability.ui.txPowerSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -108,6 +111,8 @@ data class PredictionUiState(
     val preset: ModemPreset = ModemPreset.DEFAULT,
     val presetOptions: List<PresetOptionUi> = emptyList(),
     val presetLocked: Boolean = false,
+    // radio que informó el nodo y la app no soporta; si hay, no se calcula nada
+    val unsupportedRadio: String? = null,
     val presetSupportingText: String = presetSource(null),
     val presetDetail: String = "",
     val noiseFigureOptions: List<NoiseFigureOptionUi> = emptyList(),
@@ -139,13 +144,18 @@ internal fun PredictionSnapshot.toUiState(): PredictionUiState {
     val fields = LinkField.entries.map { field ->
         val text = shownText(field, parameters, drafts[field])
         val error = field.error(text)
-        val provided = field in fromNode
+        // con nodo, la fuente del valor (informado, estimado o no estimable) reemplaza la pista del campo
+        val source = when (field) {
+            LinkField.TX_POWER -> txPowerSource(node)
+            LinkField.FREQUENCY -> frequencySource(node)
+            else -> null
+        }
         FieldUi(
             field = field,
             text = text,
             isError = error != null,
-            fromNode = provided,
-            supportingText = error ?: if (provided) "Informado por el nodo" else field.hint,
+            fromNode = field in fromNode,
+            supportingText = error ?: source?.replaceFirstChar { it.uppercaseChar() } ?: field.hint,
         )
     }
     val distance = distanceUi(parameters.distanceKm, distanceUnit, distanceDraft, DISTANCE_MISSING_FOR_PREDICTION)
@@ -154,20 +164,23 @@ internal fun PredictionSnapshot.toUiState(): PredictionUiState {
     val margin = p.marginDb
     val level = margin?.let { thresholds.classify(it) }
     val preset = parameters.preset
+    // con radio que la app no soporta, el preset guardado no es el del nodo: no se muestra como si lo fuera
+    val unsupported = node?.takeIf { it.preset == null }?.reportedRadio
     return PredictionUiState(
         sections = LinkSection.entries.map { section -> FieldSectionUi(section, fields.filter { it.field.section == section }) },
         preset = preset,
-        presetOptions = ModemPreset.entries.map { PresetOptionUi(it, it.label, it.detail(), selected = it == preset) },
-        presetLocked = node?.preset != null,
+        presetOptions = ModemPreset.entries.map { PresetOptionUi(it, it.label, it.detail(), selected = unsupported == null && it == preset) },
+        presetLocked = node != null,
+        unsupportedRadio = unsupported,
         presetSupportingText = presetSource(node),
-        presetDetail = "${preset.detail()} · CR ${preset.codingRate} · SNR mínimo ${signed(preset.spreadingFactor.requiredSnrDb)} dB",
+        presetDetail = if (unsupported != null) "" else "${preset.detail()} · CR ${preset.codingRate} · SNR mínimo ${signed(preset.spreadingFactor.requiredSnrDb)} dB",
         noiseFigureOptions = NOISE_FIGURE_OPTIONS.map { (label, value) ->
-            NoiseFigureOptionUi(label, formatInput(value), selected = parameters.noiseFigureDb == value)
+            NoiseFigureOptionUi(label, formatInputComma(value), selected = parameters.noiseFigureDb == value)
         },
         distance = distance,
         nodeSummary = node?.let { s -> "Nodo conectado: radio ${s.reportedRadio} · Región ${s.region}" } ?: NO_NODE_SUMMARY,
-        radioSummary = radioSummary(parameters, node),
-        result = if (!valid) null else PredictionResultUi(
+        radioSummary = if (unsupported != null) "" else radioSummary(parameters, node),
+        result = if (!valid || unsupported != null) null else PredictionResultUi(
             noise = "${formatDecimal(p.noiseDbm)} dBm",
             sensitivity = "${formatDecimal(p.sensitivityDbm)} dBm",
             maxRange = "${formatDecimal(p.maxRangeKm)} km",
@@ -180,7 +193,7 @@ internal fun PredictionSnapshot.toUiState(): PredictionUiState {
                 ?.let { "Margen previsto a ${formatDistance(it, distanceUnit)}" }
                 ?: DISTANCE_MISSING_FOR_PREDICTION,
         ),
-        budget = if (!valid || margin == null) emptyList() else with(parameters) {
+        budget = if (!valid || margin == null || unsupported != null) emptyList() else with(parameters) {
             listOf(
                 BudgetLine("Potencia de transmisión", "${signed(txPowerDbm)} dBm"),
                 BudgetLine("Pérdida en cables", "${loss(txCableLossDb + rxCableLossDb)} dB"),
@@ -194,7 +207,15 @@ internal fun PredictionSnapshot.toUiState(): PredictionUiState {
     )
 }
 
-private fun signed(value: Double): String = (if (value < 0) "−" else "+") + formatDecimal(abs(value))
+// el signo sale del texto redondeado: −0,04 se muestra como "0,0", sin signo
+private fun signed(value: Double): String {
+    val text = formatDecimal(value)
+    return when {
+        text.startsWith("-") -> "−" + text.drop(1)
+        text == formatDecimal(0.0) -> text
+        else -> "+$text"
+    }
+}
 
 // una pérdida siempre resta, aunque valga 0
 private fun loss(value: Double): String = "−" + formatDecimal(abs(value))
@@ -202,9 +223,9 @@ private fun loss(value: Double): String = "−" + formatDecimal(abs(value))
 // si el valor cambió por otro lado (por ejemplo, llegó la config del nodo), se muestra el nuevo
 private fun shownText(field: LinkField, params: LinkParameters, draft: String?): String {
     val value = field.read(params)
-    if (draft == null) return formatInput(value)
+    if (draft == null) return formatInputComma(value)
     val parsed = field.parse(draft) ?: return draft
-    return if (parsed == value) draft else formatInput(value)
+    return if (parsed == value) draft else formatInputComma(value)
 }
 
 private fun fieldsFromNode(node: LoraSettings?): Set<LinkField> = buildSet {

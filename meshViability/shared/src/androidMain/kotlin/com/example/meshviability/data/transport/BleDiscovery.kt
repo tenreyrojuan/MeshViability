@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.ParcelUuid
 import kotlinx.coroutines.delay
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 /** Permisos de Bluetooth. La Activity actual registra cómo pedirlos (cambia al rotar). */
 class BlePermissions(private val context: Context) {
@@ -43,7 +44,8 @@ class BleDiscovery(private val context: Context, private val permissions: BlePer
             ?: throw RadioUnavailableException("Bluetooth apagado: activalo y volvé a buscar")
 
         val found = ConcurrentHashMap<String, RadioDevice>()
-        var failure: Int? = null
+        // lo escribe el callback del scanner (otro hilo) y lo lee esta corrutina
+        val failure = AtomicReference<Int?>(null)
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: BleScanResult) {
                 val d = result.device
@@ -51,7 +53,7 @@ class BleDiscovery(private val context: Context, private val permissions: BlePer
             }
 
             override fun onScanFailed(errorCode: Int) {
-                failure = errorCode
+                failure.set(errorCode)
             }
         }
 
@@ -63,7 +65,7 @@ class BleDiscovery(private val context: Context, private val permissions: BlePer
         } finally {
             scanner.stopScan(callback)
         }
-        failure?.let { throw RadioUnavailableException("Falló la búsqueda por Bluetooth (código $it)") }
+        failure.get()?.let { throw RadioUnavailableException("Falló la búsqueda por Bluetooth (código $it)") }
         return found.values.sortedBy { it.name }
     }
 

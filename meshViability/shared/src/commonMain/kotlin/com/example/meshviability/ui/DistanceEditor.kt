@@ -18,10 +18,18 @@ class DistanceEditor(private val settings: LinkSettingsRepository) {
         settings.setDistanceKm(parseDistanceKm(text, settings.distanceUnit.value))
     }
 
-    // el número escrito se conserva y se interpreta en la unidad nueva ("300" m → "300" km)
+    // el número se convierte a la unidad nueva para que la distancia física no cambie ("1500" m → "1,5" km).
+    // vacío o no numérico: solo cambia la unidad y el texto queda como está.
     fun onUnitChange(unit: DistanceUnit) {
-        val text = distanceText(settings.parameters.value.distanceKm, settings.distanceUnit.value, _draft.value)
+        val from = settings.distanceUnit.value
+        if (unit == from) return
+        val storedKm = settings.parameters.value.distanceKm
+        val text = distanceText(storedKm, from, _draft.value)
+        val number = parseDecimal(text)
+        // la distancia guardada no cambia: se conserva el valor exacto, no el redondeado del texto
+        val keptKm = parseDistanceKm(text, from)?.let { storedKm ?: it }
         settings.setDistanceUnit(unit)
-        onTextChange(text)
+        _draft.value = number?.let { formatInputComma(unit.fromKm(from.toKm(it))) } ?: text
+        settings.setDistanceKm(keptKm)
     }
 }

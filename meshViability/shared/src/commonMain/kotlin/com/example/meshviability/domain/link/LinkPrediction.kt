@@ -43,7 +43,8 @@ data class LinkParameters(
     }
 }
 
-// lo que el nodo informa reemplaza lo ingresado; lo que no informa se conserva
+// lo que el nodo informa (o se puede estimar desde su región, ver LoraSettings) reemplaza lo ingresado;
+// lo que es null (no informado y no estimable) se conserva
 fun LinkParameters.withNodeSettings(settings: LoraSettings): LinkParameters = copy(
     txPowerDbm = settings.txPowerDbm?.toDouble() ?: txPowerDbm,
     frequencyMhz = settings.frequencyMhz ?: frequencyMhz,

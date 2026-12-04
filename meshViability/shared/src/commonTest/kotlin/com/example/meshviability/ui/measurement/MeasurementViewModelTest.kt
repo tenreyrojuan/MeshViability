@@ -141,7 +141,7 @@ class MeasurementViewModelTest {
         val (_, vm) = connected()
         val s = vm.uiState.value
         assertEquals("Informado por el nodo", s.presetSource)
-        assertEquals("Cálculo con Long Fast (SF11 · 250 kHz) a 915 MHz (por defecto)", s.radioSummary)
+        assertEquals("Cálculo con Long Fast (SF11 · 250 kHz) a 915 MHz · estimada por la región del nodo (canal central)", s.radioSummary)
     }
 
     @Test
@@ -235,5 +235,45 @@ class MeasurementViewModelTest {
         assertEquals(2, lines.size)
         assertTrue(lines[1].contains("Nodo B"))
         assertEquals("CSV copiado al portapapeles. Mensajes: 1", vm.uiState.value.exportNotice)
+    }
+
+    // el aviso cuenta mensajes viejos: un mensaje nuevo lo borra
+    @Test
+    fun elAvisoDeExportacionSeLimpiaConUnMensajeNuevo() = runTest {
+        val (session, vm) = connected()
+        session.pushText("hola")
+        runCurrent()
+        vm.exportCsv()
+        assertEquals("CSV copiado al portapapeles. Mensajes: 1", vm.uiState.value.exportNotice)
+
+        session.pushText("otro")
+        runCurrent()
+        assertNull(vm.uiState.value.exportNotice)
+    }
+
+    // el error de un umbral no se borra al editar el otro, aunque ese otro sea válido
+    @Test
+    fun elErrorDeUnUmbralSigueHastaQueSeCorrijaElPar() = runTest {
+        val (_, vm) = connected()
+        vm.onThresholdChange(ThresholdField.ACCEPTABLE, "30")
+        vm.onThresholdChange(ThresholdField.SOLID, "28")
+
+        val s = vm.uiState.value
+        assertNotNull(s.thresholdError)
+        assertTrue(s.thresholdFields.single { it.field == ThresholdField.ACCEPTABLE }.isError)
+        assertTrue(s.thresholdFields.single { it.field == ThresholdField.SOLID }.isError)
+    }
+
+    @Test
+    fun alCorregirElParSeLimpiaElError() = runTest {
+        val (session, vm) = connected()
+        vm.onThresholdChange(ThresholdField.ACCEPTABLE, "30")
+        vm.onThresholdChange(ThresholdField.SOLID, "35")
+
+        val s = vm.uiState.value
+        assertNull(s.thresholdError)
+        assertTrue(s.thresholdFields.none { it.isError })
+        assertEquals(35.0, session.settings.thresholds.value.solidDb)
+        assertEquals(30.0, session.settings.thresholds.value.acceptableDb)
     }
 }

@@ -143,6 +143,25 @@ class MultiTransportTest {
     }
 
     @Test
+    fun siNoSePuedeCortarElAnteriorIgualConectaElNuevo() = runTest {
+        val a = FakeTransport(fakeNodeValue = 0x1111, disconnectError = "USB trabado")
+        val b = FakeTransport(fakeNodeValue = 0x2222)
+        val multi = MultiTransport(
+            listOf(
+                RadioLink(a, Discovery { listOf(RadioDevice("a", "A")) }),
+                RadioLink(b, Discovery { listOf(RadioDevice("b", "B")) }),
+            ),
+            backgroundScope,
+        )
+        multi.scan()
+        multi.connect("a")
+        multi.connect("b")
+
+        assertEquals(ConnectionState.Connected, b.connectionState.value)
+        assertEquals(ConnectionState.Connected, multi.connectionState.value)
+    }
+
+    @Test
     fun siElMedioFallaAlConectarElEstadoEsError() = runTest {
         val link = RadioLink(
             FakeTransport(connectError = "Puerto ocupado"),

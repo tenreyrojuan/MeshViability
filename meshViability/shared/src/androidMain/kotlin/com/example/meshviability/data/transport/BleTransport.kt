@@ -13,6 +13,7 @@ import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import com.example.meshviability.data.log.MeshLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -67,9 +68,9 @@ class BleTransport(private val context: Context) : RadioTransport {
     private val channel = Channel<ByteArray>(Channel.UNLIMITED)
     override val incoming: Flow<ByteArray> = channel.receiveAsFlow()
 
-    private var gatt: BluetoothGatt? = null
-    private var toRadio: BluetoothGattCharacteristic? = null
-    private var fromRadio: BluetoothGattCharacteristic? = null
+    @Volatile private var gatt: BluetoothGatt? = null
+    @Volatile private var toRadio: BluetoothGattCharacteristic? = null
+    @Volatile private var fromRadio: BluetoothGattCharacteristic? = null
 
     // Android admite una sola operación GATT a la vez
     private val opMutex = Mutex()
@@ -77,47 +78,61 @@ class BleTransport(private val context: Context) : RadioTransport {
     @Volatile private var linkUp: CompletableDeferred<Unit>? = null
 
     private val drainRequests = Channel<Unit>(Channel.CONFLATED)
-    private var drainJob: Job? = null
+    @Volatile private var drainJob: Job? = null
+
+    // un gatt que no es el actual (reconexión rápida) no debe tocar el estado nuevo.
+    private fun stale(g: BluetoothGatt): Boolean {
+        val current = gatt
+        return current != null && current !== g
+    }
 
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
-            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+            if (stale(g)) return
+            if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) {
                 linkUp?.complete(Unit)
                 return
             }
-            if (newState != BluetoothProfile.STATE_DISCONNECTED) return
+            if (status == BluetoothGatt.GATT_SUCCESS && newState != BluetoothProfile.STATE_DISCONNECTED) return
+            // con status de error falla aunque newState diga CONNECTED: no esperar los 20 s del timeout.
             val reason = if (status == BluetoothGatt.GATT_SUCCESS) null else "Se perdió la conexión Bluetooth (código $status)"
             val error = RadioUnavailableException(reason ?: "El nodo cerró la conexión")
             linkUp?.completeExceptionally(error)
             pending?.completeExceptionally(error)
-            release()
+            drainJob?.cancel()
+            drainJob = null
+            release(g)
             _state.value = reason?.let { ConnectionState.ConnectionError(it) } ?: ConnectionState.Disconnected
         }
 
-        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) = finish(BluetoothGatt.GATT_SUCCESS, null)
-        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) = finish(status, null)
-        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) = finish(status, null)
-        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) = finish(status, null)
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) = finish(g, status, null)
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) = finish(g, status, null)
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) = finish(g, status, null)
+        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) = finish(g, status, null)
 
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray, status: Int) =
-            finish(status, value)
+            finish(g, status, value)
 
         @Deprecated("Android < 13")
         @Suppress("DEPRECATION")
         override fun onCharacteristicRead(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) =
-            finish(status, c.value ?: ByteArray(0))
+            finish(g, status, c.value ?: ByteArray(0))
 
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            if (stale(g)) return
             if (c.uuid == MeshtasticBle.FROM_NUM) drainRequests.trySend(Unit)
         }
 
         @Deprecated("Android < 13")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+            if (stale(g)) return
             if (c.uuid == MeshtasticBle.FROM_NUM) drainRequests.trySend(Unit)
         }
     }
 
-    private fun finish(status: Int, value: ByteArray?) {
+    private fun finish(g: BluetoothGatt, status: Int, value: ByteArray?) {
+        if (stale(g)) return
+        // si la operación venció, gattOp ya quitó pending: el callback tardío se ignora acá.
         val op = pending ?: return
         pending = null
         if (status == BluetoothGatt.GATT_SUCCESS) op.complete(value)
@@ -127,11 +142,13 @@ class BleTransport(private val context: Context) : RadioTransport {
     private suspend fun gattOp(start: () -> Boolean): ByteArray? = opMutex.withLock {
         val op = CompletableDeferred<ByteArray?>()
         pending = op
-        if (!start()) {
-            pending = null
-            throw RadioUnavailableException("Android rechazó la operación Bluetooth")
+        try {
+            if (!start()) throw RadioUnavailableException("Android rechazó la operación Bluetooth")
+            withTimeout(OP_TIMEOUT_MS) { op.await() }
+        } finally {
+            // solo se limpia si sigue siendo esta operación (si venció, un callback tardío no debe completar la siguiente)
+            if (pending === op) pending = null
         }
-        withTimeout(OP_TIMEOUT_MS) { op.await() }
     }
 
     override suspend fun connect(address: String) {
@@ -186,7 +203,12 @@ class BleTransport(private val context: Context) : RadioTransport {
     override suspend fun send(bytes: ByteArray) {
         val g = gatt ?: throw RadioUnavailableException("Nodo desconectado")
         val c = toRadio ?: throw RadioUnavailableException("Nodo desconectado")
-        gattOp { g.writeCharacteristicCompat(c, bytes) }
+        try {
+            gattOp { g.writeCharacteristicCompat(c, bytes) }
+        } catch (e: TimeoutCancellationException) {
+            // sin esto el timeout parece una cancelación del llamador
+            throw RadioUnavailableException("El nodo no aceptó el mensaje por Bluetooth")
+        }
         drainRequests.trySend(Unit)
     }
 
@@ -199,10 +221,14 @@ class BleTransport(private val context: Context) : RadioTransport {
                 if (bytes == null || bytes.isEmpty()) break
                 channel.trySend(bytes)
             }
+        } catch (e: TimeoutCancellationException) {
+            // no cortar el drenaje: el próximo aviso de FromNum o envío vuelve a leer
+            MeshLog.log("TRANSPORTE", "FromRadio no respondió a tiempo: ${e.message ?: "sin detalle"}")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             // si se cortó el enlace, onConnectionStateChange informa el estado
+            MeshLog.log("TRANSPORTE", "no se pudo leer FromRadio: ${e.message ?: "sin detalle"}")
         }
     }
 
@@ -214,11 +240,14 @@ class BleTransport(private val context: Context) : RadioTransport {
         _state.value = ConnectionState.Disconnected
     }
 
-    private fun release() {
-        gatt?.close()
-        gatt = null
-        toRadio = null
-        fromRadio = null
+    // por defecto cierra el gatt actual; un gatt viejo solo cierra el suyo, sin tocar el nuevo.
+    private fun release(g: BluetoothGatt? = gatt) {
+        g?.close()
+        if (g === gatt) {
+            gatt = null
+            toRadio = null
+            fromRadio = null
+        }
     }
 
     private fun BluetoothGatt.writeCharacteristicCompat(c: BluetoothGattCharacteristic, value: ByteArray): Boolean =

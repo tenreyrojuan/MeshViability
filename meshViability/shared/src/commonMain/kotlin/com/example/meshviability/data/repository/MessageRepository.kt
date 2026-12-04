@@ -8,11 +8,14 @@ import com.example.meshviability.data.mapper.toMessageOrNull
 import com.example.meshviability.data.protocol.MeshProtocolClient
 import com.example.meshviability.data.protocol.MeshState
 import com.example.meshviability.domain.entities.DeliveryUpdate
+import com.example.meshviability.domain.entities.LinkQuality
 import com.example.meshviability.domain.entities.LoraSettings
 import com.example.meshviability.domain.entities.MeshNode
 import com.example.meshviability.domain.entities.Message
 import com.example.meshviability.domain.entities.MessageStatus
+import com.example.meshviability.domain.link.MeasurementValidity
 import com.example.meshviability.domain.link.ModemPreset
+import com.example.meshviability.domain.link.validity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
@@ -96,19 +99,31 @@ class MeshRepository(
     }
 
     private fun handlePacket(packet: MeshPacket) {
-        // ¿es un mensaje de texto? → agregarlo a la lista, salvo que ya lo tengamos (mismo id y mismo origen)
+        // ¿es un mensaje de texto? → agregarlo a la lista. Si ya lo tenemos (mismo id y mismo origen),
+        // no se duplica: solo una copia directa reemplaza la señal de una retransmitida.
         packet.toMessageOrNull(receivedAt = now())?.let { recibido ->
             val msg = recibido.copy(signalQuality = recibido.signalQuality?.copy(preset = currentPreset()))
-            var agregado = false
+            var resultado = ""
             _messages.update { list ->
-                // update puede reintentar la lambda: por eso el flag se recalcula en cada intento
-                agregado = list.none { it.id == msg.id && it.fromNodeId == msg.fromNodeId }
-                if (agregado) list + msg else list
+                // update puede reintentar la lambda: por eso el resultado se recalcula en cada intento
+                val previo = list.firstOrNull { it.id == msg.id && it.fromNodeId == msg.fromNodeId }
+                resultado = when {
+                    previo == null -> "nuevo"
+                    msg.signalQuality.esDirecta() && !previo.signalQuality.esDirecta() -> "directa"
+                    else -> "repetido"
+                }
+                when (resultado) {
+                    "nuevo" -> list + msg
+                    "directa" -> list.map { m ->
+                        if (m.id == msg.id && m.fromNodeId == msg.fromNodeId) m.copy(signalQuality = msg.signalQuality) else m
+                    }
+                    else -> list
+                }
             }
-            if (agregado) {
-                MeshLog.log("MENSAJE", "texto de ${nodeHex(msg.fromNodeId)}: \"${msg.content}\"")
-            } else {
-                MeshLog.log("MENSAJE", "texto repetido de ${nodeHex(msg.fromNodeId)} id ${msg.id}: ignorado")
+            when (resultado) {
+                "nuevo" -> MeshLog.log("MENSAJE", "texto de ${nodeHex(msg.fromNodeId)}: \"${msg.content}\"")
+                "directa" -> MeshLog.log("MENSAJE", "id ${msg.id}: copia directa de ${nodeHex(msg.fromNodeId)} reemplaza la retransmitida")
+                else -> MeshLog.log("MENSAJE", "texto repetido de ${nodeHex(msg.fromNodeId)} id ${msg.id}: ignorado")
             }
         }
 
@@ -132,7 +147,8 @@ class MeshRepository(
     }
 
     // el ACK que manda el destinatario cruzó el enlace B → A: su RSSI/SNR es una medición más.
-    // solo el primero (los repetidos no suman) y solo del destinatario de un unicast.
+    // solo del destinatario de un unicast. Se guarda el primero, salvo que llegue después una copia
+    // directa y el guardado sea retransmitido: la directa es la medición que vale.
     private fun guardarSenalDelAck(update: DeliveryUpdate) {
         val signal = update.signal?.copy(preset = currentPreset()) ?: return
         if (update.status != MessageStatus.DELIVERED) return
@@ -140,8 +156,9 @@ class MeshRepository(
         _messages.update { list ->
             guardada = false
             list.map { msg ->
-                if (msg.id == update.messageId && msg.ackSignal == null &&
-                    msg.toNodeId != MeshProtocolClient.BROADCAST && msg.toNodeId == update.fromNodeId
+                if (msg.id == update.messageId && msg.toNodeId != MeshProtocolClient.BROADCAST &&
+                    msg.toNodeId == update.fromNodeId &&
+                    (msg.ackSignal == null || (signal.esDirecta() && !msg.ackSignal.esDirecta()))
                 ) {
                     guardada = true
                     msg.copy(ackSignal = signal)
@@ -175,6 +192,9 @@ class MeshRepository(
         cambiados.forEach { MeshLog.log("MENSAJE", "id ${it.id}: ${it.status} → $newStatus ($reason)") }
         return cambiados.isNotEmpty()
     }
+
+    // directa = 0 saltos y no por MQTT: la única señal que mide el enlace (ver LinkMeasurement)
+    private fun LinkQuality?.esDirecta(): Boolean = this?.validity() == MeasurementValidity.VALID
 
     // Cada confirmación es evidencia de distinta fuerza, y no siempre llegan en orden: el NAK del
     // firmware o el timeout de la app pueden llegar antes que un ACK tardío del destinatario.
@@ -226,8 +246,11 @@ class MeshRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // no llegó al nodo: no va a haber ni ACK ni NAK
-            setStatus(MessageStatus.FAILED, "no se pudo escribir al nodo: ${e.message ?: "error desconocido"}") { it.id == id }
+            // no llegó al nodo: no va a haber ni ACK ni NAK. Si el ACK del destinatario llegó durante
+            // el envío, el mensaje ya está entregado y un error no lo pisa.
+            setStatus(MessageStatus.FAILED, "no se pudo escribir al nodo: ${e.message ?: "error desconocido"}") {
+                it.id == id && it.status == MessageStatus.PENDING
+            }
             throw e
         }
     }

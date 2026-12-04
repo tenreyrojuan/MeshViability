@@ -71,7 +71,16 @@ class MultiTransport(private val links: List<RadioLink>, scope: CoroutineScope) 
         val previous = active
         active = link
         MeshLog.log("TRANSPORTE", "medio activo: ${link.transport::class.simpleName} ($address)")
-        if (previous != null && previous !== link) previous.transport.disconnect()
+        if (previous != null && previous !== link) {
+            try {
+                previous.transport.disconnect()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // el nuevo medio ya es el activo: un corte fallido del anterior no debe impedir conectarlo
+                MeshLog.log("TRANSPORTE", "no se pudo cortar ${previous.transport::class.simpleName}: ${e.message ?: "sin detalle"}; sigo con el nuevo")
+            }
+        }
         _state.value = ConnectionState.Connecting
         try {
             link.transport.connect(address)

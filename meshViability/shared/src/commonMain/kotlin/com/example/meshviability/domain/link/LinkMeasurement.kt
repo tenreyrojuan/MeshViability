@@ -14,6 +14,8 @@ enum class MeasurementValidity {
     OTHER_NODE,
     // llegó con otro preset: otra sensibilidad, no se mezcla con las del preset actual
     OTHER_PRESET,
+    // la radio no era un preset que la app conoce: no hay sensibilidad con qué compararla
+    UNKNOWN_PRESET,
 }
 
 fun LinkQuality.validity(acceptUnknownHops: Boolean = false): MeasurementValidity = when {
@@ -33,7 +35,8 @@ fun Message.linkSample(): LinkSample? =
         ?: ackSignal?.let { LinkSample(toNodeId, it, fromAck = true) }
 
 // validez de un mensaje como medición del enlace con peerNodeNum (null = no se filtra por nodo),
-// con la radio en currentPreset (null = no se filtra por preset)
+// con la radio en currentPreset (null = no se filtra por preset). Una medición cuya radio la app no
+// conocía (measuredWith null) no se mezcla con las que sí: no se sabe con qué sensibilidad se recibió
 fun Message.measurementValidity(
     peerNodeNum: Int?,
     acceptUnknownHops: Boolean = false,
@@ -43,8 +46,8 @@ fun Message.measurementValidity(
         val measuredWith = s.quality.preset
         when {
             peerNodeNum != null && s.nodeNum != peerNodeNum -> MeasurementValidity.OTHER_NODE
-            // una medición sin preset conocido no se descarta: no hay con qué compararla
-            currentPreset != null && measuredWith != null && measuredWith != currentPreset -> MeasurementValidity.OTHER_PRESET
+            currentPreset != null && measuredWith == null -> MeasurementValidity.UNKNOWN_PRESET
+            currentPreset != null && measuredWith != currentPreset -> MeasurementValidity.OTHER_PRESET
             else -> s.quality.validity(acceptUnknownHops)
         }
     }

@@ -20,7 +20,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
-import com.example.meshviability.ui.formatInput
+import com.example.meshviability.ui.formatInputComma
 import com.example.meshviability.ui.theme.color
 import kotlin.math.max
 import kotlin.math.min
@@ -45,8 +45,8 @@ fun MarginChart(state: MeasurementUiState, modifier: Modifier = Modifier) {
         fun y(db: Double) = (size.height * (top - db) / (top - bottom)).toFloat()
 
         val dash = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()))
-        guide(y(state.solidDb), plotWidth, grid, dash, measurer, "${formatInput(state.solidDb)} dB", labelStyle)
-        guide(y(state.acceptableDb), plotWidth, grid, dash, measurer, "${formatInput(state.acceptableDb)} dB", labelStyle)
+        guide(y(state.solidDb), plotWidth, grid, dash, measurer, "${formatInputComma(state.solidDb)} dB", labelStyle)
+        guide(y(state.acceptableDb), plotWidth, grid, dash, measurer, "${formatInputComma(state.acceptableDb)} dB", labelStyle)
         guide(y(0.0), plotWidth, baseline, null, measurer, "0 dB", labelStyle)
 
         val slot = plotWidth / bars.size

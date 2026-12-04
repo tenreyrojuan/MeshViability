@@ -28,7 +28,7 @@ import com.example.meshviability.ui.distanceUi
 import com.example.meshviability.ui.formatDecimal
 import com.example.meshviability.ui.formatDistance
 import com.example.meshviability.ui.formatElapsed
-import com.example.meshviability.ui.formatInput
+import com.example.meshviability.ui.formatInputComma
 import com.example.meshviability.ui.nodeLabel
 import com.example.meshviability.ui.parseDecimal
 import com.example.meshviability.ui.presetSource
@@ -98,6 +98,7 @@ data class MeasurementUiState(
     val acceptableDb: Double = LinkThresholds().acceptableDb,
     val criteriaSummary: String = "",
     val thresholdFields: List<ThresholdFieldUi> = emptyList(),
+    // mensaje mientras algún umbral sea inválido; el panel no se cierra hasta corregirlo
     val thresholdError: String? = null,
     val acceptUnknownHops: Boolean = false,
     val canExport: Boolean = false,
@@ -129,8 +130,9 @@ internal data class MeasurementSnapshot(
     val thresholds: LinkThresholds = LinkThresholds(),
     val acceptUnknownHops: Boolean = false,
     val drafts: Map<ThresholdField, String> = emptyMap(),
-    val thresholdError: Pair<ThresholdField, String>? = null,
-    val exportNotice: String? = null,
+    val thresholdErrors: Set<ThresholdField> = emptySet(),
+    // mensajes y mediciones que había al exportar; el aviso vale solo mientras no cambien
+    val exportedAt: Pair<Int, Int>? = null,
     val sessionStartMs: Long = 0L,
     val node: LoraSettings? = null,
     val distanceUnit: DistanceUnit = DistanceUnit.METERS,
@@ -200,22 +202,29 @@ internal fun MeasurementSnapshot.toUiState(): MeasurementUiState {
         solidDb = thresholds.solidDb,
         acceptableDb = thresholds.acceptableDb,
         // espacio irrompible entre número y unidad
-        criteriaSummary = "Sólido ≥ ${formatInput(thresholds.solidDb)} dB · Aceptable ≥ ${formatInput(thresholds.acceptableDb)} dB · " +
-            "Frágil ≥ ${formatInput(thresholds.fragileDb)} dB",
+        criteriaSummary = "Sólido ≥ ${formatInputComma(thresholds.solidDb)} dB · Aceptable ≥ ${formatInputComma(thresholds.acceptableDb)} dB · " +
+            "Frágil ≥ ${formatInputComma(thresholds.fragileDb)} dB",
         thresholdFields = ThresholdField.entries.map { f ->
             val value = when (f) {
                 ThresholdField.SOLID -> thresholds.solidDb
                 ThresholdField.ACCEPTABLE -> thresholds.acceptableDb
             }
-            val text = drafts[f] ?: formatInput(value)
-            ThresholdFieldUi(f, text, isError = parseDecimal(text) == null || thresholdError?.first == f)
+            val text = drafts[f] ?: formatInputComma(value)
+            ThresholdFieldUi(f, text, isError = parseDecimal(text) == null || f in thresholdErrors)
         },
-        thresholdError = thresholdError?.second,
+        thresholdError = if (thresholdErrors.isEmpty()) null else
+            "Debe cumplirse: sólido ≥ aceptable ≥ ${formatInputComma(thresholds.fragileDb)} dB",
         acceptUnknownHops = acceptUnknownHops,
         canExport = messages.isNotEmpty(),
-        exportNotice = exportNotice,
+        exportNotice = exportedAt?.takeIf { it == exportKey(messages) }?.let {
+            "CSV copiado al portapapeles. Mensajes: ${messages.size}"
+        },
     )
 }
+
+// cambia con cada mensaje nuevo y con cada medición nueva (un ACK también mide el enlace)
+private fun exportKey(messages: List<Message>): Pair<Int, Int> =
+    messages.size to messages.count { it.linkSample() != null }
 
 private fun count(n: Int, singular: String, plural: String) = "$n ${if (n == 1) singular else plural}"
 
@@ -268,15 +277,15 @@ class MeasurementViewModel(
 
     private data class Editing(
         val drafts: Map<ThresholdField, String>,
-        val thresholdError: Pair<ThresholdField, String>?,
-        val exportNotice: String?,
+        val thresholdErrors: Set<ThresholdField>,
+        val exportedAt: Pair<Int, Int>?,
     )
 
     private data class Radio(val node: LoraSettings?, val distanceUnit: DistanceUnit, val distanceDraft: String?)
 
     private val drafts = MutableStateFlow<Map<ThresholdField, String>>(emptyMap())
-    private val thresholdError = MutableStateFlow<Pair<ThresholdField, String>?>(null)
-    private val exportNotice = MutableStateFlow<String?>(null)
+    private val thresholdErrors = MutableStateFlow<Set<ThresholdField>>(emptySet())
+    private val exportedAt = MutableStateFlow<Pair<Int, Int>?>(null)
     private val distance = DistanceEditor(settings)
 
     private val inputs = combine(repository.messages, repository.remoteNodes, repository.state) { m, n, s ->
@@ -291,7 +300,7 @@ class MeasurementViewModel(
         ::Criteria,
     )
 
-    private val editing = combine(drafts, thresholdError, exportNotice, ::Editing)
+    private val editing = combine(drafts, thresholdErrors, exportedAt, ::Editing)
     private val radio = combine(settings.node, settings.distanceUnit, distance.draft, ::Radio)
 
     val uiState: StateFlow<MeasurementUiState> =
@@ -305,8 +314,8 @@ class MeasurementViewModel(
                 thresholds = criteria.thresholds,
                 acceptUnknownHops = criteria.acceptUnknownHops,
                 drafts = editing.drafts,
-                thresholdError = editing.thresholdError,
-                exportNotice = editing.exportNotice,
+                thresholdErrors = editing.thresholdErrors,
+                exportedAt = editing.exportedAt,
                 sessionStartMs = sessionStartMs,
                 node = radio.node,
                 distanceUnit = radio.distanceUnit,
@@ -314,20 +323,19 @@ class MeasurementViewModel(
             ).toUiState()
         }.stateIn(viewModelScope, SharingStarted.Eagerly, MeasurementUiState())
 
+    // los dos umbrales se validan juntos: cambiar uno puede resolver o crear un error en el otro.
+    // un campo sin número válido usa el umbral guardado; si el par no cumple, se marca el campo editado
+    // y los que ya estaban marcados (hasta corregir el par).
     override fun onThresholdChange(field: ThresholdField, text: String) {
         drafts.update { it + (field to text) }
-        val value = parseDecimal(text) ?: return
         val current = settings.thresholds.value
+        val solid = drafts.value[ThresholdField.SOLID]?.let(::parseDecimal) ?: current.solidDb
+        val acceptable = drafts.value[ThresholdField.ACCEPTABLE]?.let(::parseDecimal) ?: current.acceptableDb
         try {
-            settings.setThresholds(
-                when (field) {
-                    ThresholdField.SOLID -> current.copy(solidDb = value)
-                    ThresholdField.ACCEPTABLE -> current.copy(acceptableDb = value)
-                },
-            )
-            thresholdError.value = null
+            settings.setThresholds(current.copy(solidDb = solid, acceptableDb = acceptable))
+            thresholdErrors.value = emptySet()
         } catch (e: IllegalArgumentException) {
-            thresholdError.value = field to "Debe cumplirse: sólido ≥ aceptable ≥ ${formatInput(current.fragileDb)} dB"
+            thresholdErrors.update { it + field }
         }
     }
 
@@ -343,7 +351,7 @@ class MeasurementViewModel(
         val nodes = repository.remoteNodes.value
         val messages = repository.messages.value
         val peer = effectivePeer(settings.peerNode.value, nodes.map { it.num })
-        exportNotice.value = "CSV copiado al portapapeles. Mensajes: ${messages.size}"
+        exportedAt.value = exportKey(messages)
         return SessionCsv.build(
             messages,
             settings.parameters.value,
