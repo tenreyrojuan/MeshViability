@@ -27,6 +27,8 @@ class FakeTransport(
     private val answerHandshake: Boolean = true,
     // si no es null, cada envío falla con este mensaje (ej. el USB se desconectó)
     private val sendError: String? = null,
+    // si no es null, cortar el enlace falla con este mensaje
+    private val disconnectError: String? = null,
 ) : RadioTransport {
 
     // estado inicial de la conexion. Desconectado
@@ -48,6 +50,9 @@ class FakeTransport(
     // sirve para probar qué pasa con lo que llega mientras tanto
     var holdPacketSends: CompletableDeferred<Unit>? = null
 
+    // si no es null, connect() queda esperando hasta que se complete (la conexión tarda)
+    var holdConnect: CompletableDeferred<Unit>? = null
+
     fun push(msg: FromRadio) {
         _channel.trySend(msg.encode())
     }
@@ -63,6 +68,7 @@ class FakeTransport(
 
     override suspend fun connect(address: String) {
         connectError?.let { throw IllegalStateException(it) }
+        holdConnect?.await()
         _state.value = ConnectionState.Connected
     }
 
@@ -102,6 +108,7 @@ class FakeTransport(
     }
 
     override suspend fun disconnect() {
+        disconnectError?.let { throw IllegalStateException(it) }
         _state.value = ConnectionState.Disconnected
     }
 
