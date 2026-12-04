@@ -28,54 +28,47 @@ object StreamFraming {
         ((msb.toInt() and BYTE_MASK) shl BITS_PER_BYTE) or (lsb.toInt() and BYTE_MASK)
 }
 
-/** Separa los frames de un flujo de bytes que puede llegar cortado en cualquier punto. */
+/**
+ * Separa los frames de un flujo de bytes que puede llegar cortado en cualquier punto.
+ * Si una cabecera no es válida (largo > MAX_PAYLOAD) se descarta solo el primer 0x94 y se
+ * vuelve a buscar desde el byte siguiente: el frame real puede empezar dentro de la cabecera falsa.
+ */
 class StreamDeframer {
-    private var stage = 0
-    private var msb: Byte = 0
-    private var payload = ByteArray(0)
-    private var filled = 0
+    // bytes todavía sin resolver: basura de log, o el comienzo de un frame que espera más datos
+    private val pending = ArrayDeque<Byte>()
 
     fun feed(bytes: ByteArray, count: Int = bytes.size): List<ByteArray> {
+        for (i in 0 until count) pending.addLast(bytes[i])
         val frames = mutableListOf<ByteArray>()
-        for (i in 0 until count) {
-            accept(bytes[i])?.let { frames += it }
+        while (true) {
+            frames += nextFrame() ?: break
         }
         return frames
     }
 
-    private fun accept(b: Byte): ByteArray? {
-        when (stage) {
-            0 -> if (b == StreamFraming.START1) stage = 1
-            1 -> stage = when (b) {
-                StreamFraming.START2 -> 2
-                StreamFraming.START1 -> 1
-                else -> 0
+    // devuelve el próximo frame completo, o null si falta más flujo
+    private fun nextFrame(): ByteArray? {
+        while (true) {
+            // lo que no empieza con 0x94 es log de texto del firmware
+            while (pending.isNotEmpty() && pending.first() != StreamFraming.START1) pending.removeFirst()
+            if (pending.size < 2) return null
+            if (pending[1] != StreamFraming.START2) {
+                pending.removeFirst()
+                continue
             }
-            2 -> {
-                msb = b
-                stage = 3
+            if (pending.size < HEADER_SIZE) return null
+            val length = StreamFraming.header(pending[2], pending[3])
+            if (length > StreamFraming.MAX_PAYLOAD) {
+                pending.removeFirst()
+                continue
             }
-            3 -> {
-                val length = StreamFraming.header(msb, b)
-                if (length > StreamFraming.MAX_PAYLOAD) {
-                    stage = 0
-                } else {
-                    payload = ByteArray(length)
-                    filled = 0
-                    stage = 4
-                    if (length == 0) return complete()
-                }
-            }
-            else -> {
-                payload[filled++] = b
-                if (filled == payload.size) return complete()
-            }
+            if (pending.size < HEADER_SIZE + length) return null
+            repeat(HEADER_SIZE) { pending.removeFirst() }
+            return ByteArray(length) { pending.removeFirst() }
         }
-        return null
     }
 
-    private fun complete(): ByteArray {
-        stage = 0
-        return payload
+    private companion object {
+        const val HEADER_SIZE = 4
     }
 }

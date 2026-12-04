@@ -56,8 +56,10 @@ class SerialTransport : RadioTransport {
         try {
             port = p
             write(p, StreamFraming.WAKE)
-            reader = scope.launch { readLoop(p) }
+            // Connected antes de lanzar el reader: si el puerto cae al arrancar, readLoop deja
+            // ConnectionError después y nunca lo pisamos con Connected
             _state.value = ConnectionState.Connected
+            reader = scope.launch { readLoop(p) }
         } catch (e: CancellationException) {
             // no dejar el puerto abierto si nos cancelaron a mitad de camino
             close()

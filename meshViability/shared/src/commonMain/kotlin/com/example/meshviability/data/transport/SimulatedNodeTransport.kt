@@ -23,6 +23,7 @@ import org.meshtastic.proto.PortNum
 import org.meshtastic.proto.Routing
 import org.meshtastic.proto.ToRadio
 import org.meshtastic.proto.User
+import kotlin.concurrent.Volatile
 import kotlin.math.min
 import kotlin.random.Random
 
@@ -50,13 +51,21 @@ class SimulatedNodeTransport(
 
     override suspend fun devices() = listOf(RadioDevice(ADDRESS, "Nodo simulado (sin hardware)"))
 
+    // numera cada connect() y cada disconnect(): un intento superado no vuelve a Connected
+    @Volatile
+    private var intento = 0
+
     override suspend fun connect(address: String) {
+        intento += 1
+        val mio = intento
         _state.value = ConnectionState.Connecting
         delay(CONNECT_DELAY_MS)
+        if (mio != intento) return
         _state.value = ConnectionState.Connected
     }
 
     override suspend fun disconnect() {
+        intento += 1
         _state.value = ConnectionState.Disconnected
         pending.forEach { it.cancel() }
         pending.clear()

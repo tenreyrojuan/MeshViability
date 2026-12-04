@@ -47,6 +47,47 @@ class StreamFramingTest {
     }
 
     @Test
+    fun falsoInicioNoSeComeElStartDelFrameReal() {
+        // 94 C3 94 + el frame: el 94 del frame real hace de lsb inválido y no se puede perder
+        val basura = byteArrayOf(0x94.toByte(), 0xC3.toByte(), 0x94.toByte())
+        val frames = StreamDeframer().feed(basura + StreamFraming.frame(payload))
+        assertContentEquals(payload, frames.single())
+    }
+
+    @Test
+    fun falsoInicioConCabeceraDeDosStartsNoSeComeElFrameReal() {
+        // 94 C3 94 C3: el msb es 0x94, largo 0x94C3 > 512; el frame real empieza en el tercer byte
+        val basura = byteArrayOf(0x94.toByte(), 0xC3.toByte(), 0x94.toByte(), 0xC3.toByte())
+        val frames = StreamDeframer().feed(basura + StreamFraming.frame(payload))
+        assertContentEquals(payload, frames.single())
+    }
+
+    @Test
+    fun bytesSueltosDeStart1EnElLogNoRompenElFrame() {
+        val log = byteArrayOf(0x94.toByte(), 0x41, 0x94.toByte(), 0x94.toByte())
+        val frames = StreamDeframer().feed(log + StreamFraming.frame(payload))
+        assertContentEquals(payload, frames.single())
+    }
+
+    @Test
+    fun basuraEntreFramesNoAfectaNingunoDeLos2() {
+        val stream = StreamFraming.frame(payload) + "INFO | entre frames\r\n".encodeToByteArray() + StreamFraming.frame(payload)
+        val frames = StreamDeframer().feed(stream)
+        assertEquals(2, frames.size)
+        frames.forEach { assertContentEquals(payload, it) }
+    }
+
+    @Test
+    fun framePartidoEnCualquierByteSeRecupera() {
+        val stream = "LOG\r\n".encodeToByteArray() + StreamFraming.frame(payload)
+        for (corte in 0..stream.size) {
+            val deframer = StreamDeframer()
+            val frames = deframer.feed(stream.copyOfRange(0, corte)) + deframer.feed(stream.copyOfRange(corte, stream.size))
+            assertContentEquals(payload, frames.single(), "corte en el byte $corte")
+        }
+    }
+
+    @Test
     fun soloSeLeeLaParteValidaDelBuffer() {
         val buffer = StreamFraming.frame(payload) + ByteArray(100)
         val frames = StreamDeframer().feed(buffer, count = payload.size + 4)
