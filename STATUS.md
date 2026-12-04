@@ -1,22 +1,51 @@
 # STATUS.md
 
-Estado del proyecto al **01/12/2026**. Rama de trabajo: `feature/presets-coherentes` (sale de `dev`).
+Estado del proyecto al **04/12/2026**. Rama principal: `main` (`feature/presets-coherentes` se unió con el
+PR #1). Última versión publicada: `v1.0.0` (apunta al commit `c1fe5bc`, el último de esa rama).
 Cómo trabajar en el código: [`AGENTS.md`](AGENTS.md). Qué hace la app y cómo probarla:
-[`meshViability/README.md`](meshViability/README.md).
+[`meshViability/README.md`](meshViability/README.md); resumen del proyecto en [`README.md`](README.md).
 
 ## Resumen
 
 | Área | Estado |
 |---|---|
-| Mensajería (enviar, recibir, ACK/NAK, estados) | Funciona con nodo simulado; con placas, a validar los cambios de esta fecha |
+| Mensajería (enviar, recibir, ACK/NAK, estados) | Funciona con nodo simulado; con placas, a validar las correcciones del 03/12/2026 |
 | Predicción (balance de enlace, alcance) | Completa, verificada con los valores de referencia; preset en vez de SF/BW sueltos |
 | Medición (márgenes, semáforo, gráfico, CSV) | Completa; filtra por nodo B y por preset, pide la distancia real |
 | Escritorio por USB | Funciona (probado con Heltec V3, firmware 2.7.26) |
-| Android por Bluetooth LE | Implementado; no se compiló en esta fecha (falta SDK en la terminal) |
+| Android por Bluetooth LE | Compila y se arma el APK de release firmado (03/12/2026); sin validar con un nodo real |
+| Release | `v1.0.0`: zip de Windows (carpeta con el `.exe`, sin instalador) y APK de Android firmado |
 | iOS | Solo UI común + nodo simulado; no se compila en Windows |
-| Tests | 246 tests JVM, todos pasan (corridos en ruta ASCII, ver "Problemas conocidos"; 03/12/2026) (corridos en ruta ASCII, ver "Problemas conocidos"); los de Android no se pudieron correr |
+| Tests | 246 tests JVM, todos pasan (corridos en ruta ASCII, ver "Problemas conocidos"; 03/12/2026); los de Android no se pudieron correr |
 
 ## Hecho
+
+Release `v1.0.0` (03/12/2026):
+- **Escritorio**: `createDistributable` genera una carpeta con `meshViability.exe` y su propio runtime de
+  Java; se distribuye en un zip. `desktopApp/build.gradle.kts` declara los módulos `java.instrument` y
+  `jdk.unsupported` (salida de `suggestRuntimeModules`). Los instaladores `.msi` o `.exe` necesitan WiX
+  Toolset 3.x, que no está instalado.
+- **Android**: `assembleRelease` firma el APK con las propiedades `MV_KEYSTORE`, `MV_STORE_PASSWORD`,
+  `MV_KEY_ALIAS` y `MV_KEY_PASSWORD` de `~/.gradle/gradle.properties`; sin ellas el release queda sin firmar.
+  El keystore está fuera del repo y `*.jks` y `*.keystore` están en el `.gitignore`.
+- Se verificó que el `.exe` arranca y que el APK compila, está firmado y pide los permisos de Bluetooth
+  correctos. No se probó con una placa conectada.
+
+Correcciones de estabilidad (03/12/2026, revisión de bugs):
+- **Bluetooth LE** (`BleTransport`, `BleDiscovery`): el drenado de FromRadio ya no muere tras un timeout de
+  GATT; un callback de una operación vencida no completa la siguiente; los callbacks de un gatt viejo se
+  ignoran en una reconexión rápida; una conexión con error falla enseguida en vez de esperar 20 s; se
+  registran los errores de lectura y el `status` de `onMtuChanged`.
+- **Protocolo** (`MeshProtocolTransport`): al conectar el estado deja de ser `Ready` del nodo anterior; un
+  `disconnect()` o un `connect()` nuevo durante la conexión no arranca el handshake; un `config_complete`
+  tardío no vuelve a `Ready`; si `transport.disconnect()` lanza, el estado queda `Disconnected`; un handshake
+  sin `my_info` falla en vez de quedar `Ready(0)`; se registran los paquetes descartados por buffer lleno.
+- **Transportes**: `SerialTransport` asigna `Connected` antes de lanzar el lector; el simulado respeta un
+  `disconnect()` durante el delay; `MultiTransport` conecta el nodo nuevo aunque falle el corte del anterior;
+  el deframer serie busca el próximo inicio de trama byte a byte.
+- **Mensajes** (`MessageRepository`): un error de escritura ya no pisa un `DELIVERED`.
+- **UI**: los umbrales marcan su error por campo; "Listo" queda deshabilitado mientras haya error; el aviso
+  de exportación se borra cuando llega un mensaje o una medición nueva; las etiquetas usan coma decimal.
 
 Valores coherentes con la radio (01/12/2026, rama `feature/presets-coherentes`):
 - **Causa del SF7 con Long Fast**: el mapeo del nodo funcionaba; el selector de SF nunca se bloqueaba y
@@ -90,8 +119,24 @@ Cambios del 30/11/2026 (commit `a1653ed`):
   (`ClassNotFoundException`). Hay que correrlos desde una copia en ruta ASCII o mover el repo.
 - **OneDrive** rompe `build/` (`Cannot snapshot ...: not a regular file`). Borrar las carpetas `build` y
   recompilar; a futuro, sacar el repo de OneDrive.
-- **Android no verificado** desde la terminal (sin `local.properties`/`ANDROID_HOME`). Compilar desde
-  Android Studio antes de entregar el APK.
+- **Android**: compila y el APK de release se arma, pero el Bluetooth nunca se probó con un nodo real ni
+  hay tests de Android. Probar el APK con un nodo antes de depender de él.
+- **BLE, límites que quedan**: tras un timeout de GATT, Android puede seguir marcando la operación como
+  ocupada y las siguientes fallan con la app todavía en `Connected`; un callback tardío puede completar la
+  operación en curso (Android no lo identifica); los `CoroutineScope` de `BleTransport` y `SerialTransport`
+  no tienen un `close()`.
+- **`SerialTransport` no tiene test automático** (depende de jSerialComm): probarlo con la placa.
+- **Deframer serie**: no distingue un falso frame con largo válido (hasta 512 bytes) dentro del texto de log
+  del firmware; resolverlo exigiría un checksum o cambiar el formato.
+- **Mediciones de la sesión anterior**: un paquete de la sesión anterior que el colector procesa después de
+  que el nuevo handshake fijó la configuración puede guardarse con el preset equivocado (caso teórico).
+- **Presets**: Lite, Narrow y Medium Turbo salen solo de la documentación de Meshtastic y no se probaron con
+  hardware; Tiny y Very Long Slow no están soportados.
+- **Potencia estimada**: no se sabe si el usuario es licenciado (el firmware entonces no recorta a la
+  potencia de la región), por lo que la estimación puede quedar por debajo de la real. La frecuencia
+  estimada usa el centro de la banda, no el canal que calcula el firmware.
+- **Instaladores**: sin WiX Toolset 3.x no se pueden generar `.msi` ni `.exe` instalador; el `.exe` y el APK
+  no están firmados por una entidad certificadora (SmartScreen y Play Protect avisan).
 - **iOS no verificado** (`Format.ios.kt` usa APIs de Foundation; solo compila en macOS).
 - Mientras el nodo no conoce ningún otro nodo, Medición no tiene nodo B y no filtra por origen.
 - `MeshLog` (capa de datos) usa `localUtcOffsetMs`, que está en el paquete `ui`. Funciona; conviene
@@ -100,9 +145,11 @@ Cambios del 30/11/2026 (commit `a1653ed`):
 
 ## Próximos pasos
 
-1. Probar con las dos placas los cambios de esta fecha: entrega/fallo con el log abierto, cambio entre
-   simulado y placa, medición filtrada por nodo B.
-2. Compilar y probar el APK desde Android Studio (Bluetooth).
-3. Probar con las placas la medición con ACKs y los presets; después unir `feature/presets-coherentes` a `dev`.
-4. Mediciones de campo a distintas distancias y exportar los CSV para el informe.
-5. Opcional: sacar el repo de OneDrive y de la ruta con "ñ"; mover `localUtcOffsetMs` fuera de `ui`.
+1. Instalar el APK de release en un teléfono y probar el Bluetooth con un nodo: conexión, envío, ACK y que
+   la recepción siga después de un rato (es lo que corrige el cambio del drenado de FromRadio).
+2. Probar con las dos placas las correcciones del 03/12/2026: entrega/fallo con el log abierto, reconexión,
+   cambio entre simulado y placa, medición filtrada por nodo B, medición con ACKs y presets.
+3. Mediciones de campo a distintas distancias y exportar los CSV para el informe.
+4. Si hace falta un instalador de Windows: instalar WiX Toolset 3.x y correr `packageMsi`.
+5. Opcional: sacar el repo de OneDrive y de la ruta con "ñ"; mover `localUtcOffsetMs` fuera de `ui`; que la
+   app lea el nombre del canal primario para calcular la frecuencia exacta.
